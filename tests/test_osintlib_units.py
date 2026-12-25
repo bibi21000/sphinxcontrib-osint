@@ -125,10 +125,8 @@ def test_filter_dates_end_only(quest, objs):
     assert quest._filter_dates(None, date(2021, 1, 1), objs, ['a', 'b']) == ['a']
 
 
-@pytest.mark.xfail(strict=True, raises=KeyError,
-                   reason='obj[:20] sur un dict dans le gestionnaire d’erreur')
 def test_filter_cats_unknown_key(quest, objs):
-    quest._filter_cats(['x'], objs, ['missing'])
+    assert quest._filter_cats(['x'], objs, ['missing', 'a']) == ['a']
 
 
 @pytest.fixture(scope='module')

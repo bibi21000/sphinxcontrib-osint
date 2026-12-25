@@ -795,7 +795,7 @@ class OSIntQuest(OSIntBase):
                                 ret_cats.append(data)
                                 break
                 except Exception:
-                    log.warning("Can't find %s in %s", data, obj[:20], exc_info=True)
+                    log.warning("Can't find %s in %s", data, list(obj)[:20], exc_info=True)
         if exclude_cats is not None and exclude_cats != []:
             for data in list(ret_cats):
                 for cat in exclude_cats:
