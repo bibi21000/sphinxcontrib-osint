@@ -1734,16 +1734,8 @@ class OSIntQuest(OSIntBase):
     def merge_quest(self, docname, quest):
         """Merge quest from parallel build in main quest
         """
-        def _merge(quests):
-            for main, other in quests:
-                main.update(other)
-
-        for dd in [(self.orgs, quest.orgs), (self.idents, quest.idents),
-                   (self.relations, quest.relations), (self.events, quest.events),
-                   (self.links, quest.links), (self.sources, quest.sources),
-                   (self.graphs, quest.graphs), (self.reports, quest.reports),
-                   (self.csvs, quest.csvs)]:
-            _merge(dd)
+        for name, other in quest.get_data_dicts():
+            getattr(self, name).update(other)
 
     def local_file(self, fname, ext='pdf'):
         """Get the full local filename to store the source

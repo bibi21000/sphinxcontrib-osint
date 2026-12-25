@@ -199,8 +199,6 @@ def test_build_full_list_permutes_labels(quest):
     assert {'jean dupont', 'dupont jean', 'jd', 'd jeannot'} <= set(names)
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError,
-                   reason='merge_quest plante : tout build parallèle échoue')
 def test_merge_quest(quest):
     other = osint.OSIntQuest()
     other.add_org('o', 'O')

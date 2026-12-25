@@ -2218,7 +2218,7 @@ class OSIntProcessor:
         table += tgroup
 
         # ~ widths = self.options.get('widths', '50,50')
-        widths = '40,80,40,40,40,40,40,40'
+        widths = '40,80,40,40,40,40,40'
         width_list = [int(w.strip()) for w in widths.split(',')]
         # ~ if len(width_list) != 2:
             # ~ width_list = [50, 50]
@@ -4246,7 +4246,7 @@ class OSIntDomain(Domain):
     def _imp_urllib(cls):
         """Lazy loader for import urllib"""
         import importlib
-        return importlib.import_module('urllib')
+        return importlib.import_module('urllib.parse')
 
     @reify_classmethod
     def _imp_tldextract(cls):
@@ -4258,7 +4258,7 @@ class OSIntDomain(Domain):
         auths = env.config.osint_auths
         if len(auths) == 0:
             return None
-        tmp_parse = self._imp_urllib.urlparse( url )
+        tmp_parse = self._imp_urllib.urlparse(url)
         tmp_tld = self._imp_tldextract.extract( tmp_parse.netloc )
         domain = f"{tmp_tld.domain}.{tmp_tld.suffix}"
         for auth in auths:
@@ -4358,11 +4358,22 @@ class OSIntDomain(Domain):
                     logger.warning(__("Error when calling process_doc_%s"), plg.name,
                                location=node, exc_info=True)
 
+    @staticmethod
+    def short_signature(signature):
+        """ident.a__label__event.b -> a__label__b"""
+        parts = signature.split('__')
+        for i in (0, -1):
+            for prefix in (OSIntIdent.prefix, OSIntEvent.prefix):
+                parts[i] = parts[i].removeprefix(f'{prefix}.')
+        return '__'.join(parts)
+
     def resolve_xref(self, env, fromdocname, builder, typ, target, node,
                      contnode):
         logger.debug("match %s,%s", target, node)
         osinttyp, target = target.split('.', 1)
         logger.debug("match type %s,%s", osinttyp,target)
+        if osinttyp in ('relation', 'link', 'quote'):
+            target = self.short_signature(target)
         if osinttyp == 'source':
             match = [(docname, anchor)
                      for name, sig, typ, docname, anchor, prio
@@ -4386,7 +4397,7 @@ class OSIntDomain(Domain):
         elif osinttyp == 'relation':
             match = [(docname, anchor)
                      for name, sig, typ, docname, anchor, prio
-                     in self.get_entries_relations() if sig == target]
+                     in self.get_entries_relations() if self.short_signature(sig) == target]
         elif osinttyp == 'event':
             match = [(docname, anchor)
                      for name, sig, typ, docname, anchor, prio
@@ -4394,11 +4405,11 @@ class OSIntDomain(Domain):
         elif osinttyp == 'link':
             match = [(docname, anchor)
                      for name, sig, typ, docname, anchor, prio
-                     in self.get_entries_links() if sig == target]
+                     in self.get_entries_links() if self.short_signature(sig) == target]
         elif osinttyp == 'quote':
             match = [(docname, anchor)
                      for name, sig, typ, docname, anchor, prio
-                     in self.get_entries_quotes() if sig == target]
+                     in self.get_entries_quotes() if self.short_signature(sig) == target]
         elif osinttyp == 'graph':
             match = [(docname, anchor)
                      for name, sig, typ, docname, anchor, prio

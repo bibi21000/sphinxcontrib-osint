@@ -127,21 +127,13 @@ def test_call_and_check_plugin():
     assert osint.check_plugin(obj, Plugin(), 'missing_%s') is False
 
 
-@pytest.mark.xfail(strict=True, raises=AttributeError,
-                   reason='_imp_urllib importe urllib et non urllib.parse')
-def test_imp_urllib_exposes_urlparse(monkeypatch):
-    monkeypatch.setattr(osint.OSIntDomain, '_imp_urllib', __import__('urllib'))
-    monkeypatch.delattr(__import__('urllib'), 'urlparse', raising=False)
-    env = NS(config=NS(osint_auths=[('example.com', 'u', 'p', 'k')]))
-    object.__new__(osint.OSIntDomain).get_auth(env, 'https://example.com')
+def test_imp_urllib_exposes_urlparse():
+    assert osint.OSIntDomain._imp_urllib.urlparse('https://a.example/').netloc == 'a.example'
 
 
 @pytest.mark.parametrize('apikey, expected', [
     (False, ('user', 'password')), (True, ('user', 'key'))])
-def test_get_auth(apikey, expected, monkeypatch):
-    # contourne le bug ci-dessus pour tester la sélection des identifiants
-    import urllib.parse
-    monkeypatch.setattr(osint.OSIntDomain, '_imp_urllib', urllib.parse)
+def test_get_auth(apikey, expected):
     domain = object.__new__(osint.OSIntDomain)
     env = NS(config=NS(osint_auths=[('example.com', 'user', 'password', 'key')]))
     assert domain.get_auth(env, 'https://www.example.com/a', apikey) == expected

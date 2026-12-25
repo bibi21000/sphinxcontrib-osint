@@ -132,9 +132,6 @@ def test_resolve_xref(html, target):
     assert node is not None
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'resolve_xref compare la clé complète (ident.a__x__ident.b) au nom court '
-    '(a__x__b) : aucune référence possible vers relation/link/quote'))
 @pytest.mark.parametrize('target', [
     'relation.ident.bob__emploie__ident.carol',
     'link.ident.bob__present__event.ev1',
@@ -157,8 +154,6 @@ def test_latex_build_without_report(tmp_path):
     assert list((tmp_path / 'out').glob('*.tex'))
 
 
-@pytest.mark.xfail(raises=Exception, strict=True,
-                   reason='osint:report fait planter le writer LaTeX (depart_row)')
 def test_latex_build_with_report(tmp_path):
     build(tmp_path, 'latex')
 
@@ -186,3 +181,27 @@ def test_missing_labels_are_reported(tmp_path):
     # sans :label:, le build s'interrompt sur une KeyError
     with pytest.raises(Exception, match='label'):
         build(tmp_path, 'html', rst=rst)
+
+
+def test_parallel_build(tmp_path):
+    """Lecture parallèle : les objets de tous les documents sont fusionnés."""
+    src = tmp_path / 'src'
+    src.mkdir()
+    (src / 'conf.py').write_text((ROOT / 'conf.py').read_text('utf-8'), encoding='utf-8')
+    names = [f'd{i}' for i in range(12)]
+    (src / 'index.rst').write_text(
+        'Titre\n=====\n\n.. toctree::\n\n' + ''.join(f'   {n}\n' for n in names),
+        encoding='utf-8')
+    for name in names:
+        (src / f'{name}.rst').write_text(
+            f'{name}\n====\n\n.. osint:country:: C{name}\n   :label: Pays {name}\n\n'
+            f'.. osint:ident:: {name}\n   :label: Nom {name}\n   :cats: alpha\n',
+            encoding='utf-8')
+    warnings = StringIO()
+    with patch_docutils(str(src)), docutils_namespace():
+        app = Sphinx(src, src, tmp_path / 'out', tmp_path / 'doctrees', 'html',
+                     status=None, warning=warnings, freshenv=True, parallel=4)
+        app.build()
+    quest = app.env.domains['osint'].quest
+    assert {f'ident.{n}' for n in names} <= set(quest.idents)
+    assert {f'country.C{n}' for n in names} <= set(quest.countries)
