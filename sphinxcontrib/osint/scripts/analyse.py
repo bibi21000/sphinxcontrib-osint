@@ -128,11 +128,12 @@ def analyse(common, textfile):
 
         with open(textff, 'r') as f:
             data = json.load(f)
-        idents = quest.analyse_list_idents()
-        orgs = quest.analyse_list_orgs()
-        countries = quest.analyse_list_countries()
+        idents = quest.build_full_list(objs='idents')
+        orgs = quest.build_full_list(objs='orgs')
+        cities = quest.build_full_list(objs='cities')
+        countries = quest.build_full_list(objs='countries')
         print(PeopleEngine.analyse(quest, data['text'], idents=idents, orgs=orgs, countries=countries))
-        print(IdentEngine.analyse(quest, data['text'], idents=idents, orgs=orgs, countries=countries))
+        print(IdentEngine.analyse(quest, data['text'], idents=idents, orgs=orgs, countries=countries, cities=cities))
         print(CountriesEngine.analyse(quest, data['text'], countries=countries))
         # ~ print(MoodEngine.analyse(quest, data['text'], idents=idents, orgs=orgs, countries=countries))
         # ~ print(WordsEngine.analyse(quest, data['text'], idents=idents, orgs=orgs, countries=countries, words=[], badwords=[], day_month=[]))
@@ -192,7 +193,7 @@ def ident(common, missing, label_link, label_relation, ident):
         for source in sources:
             if source in quest.idents[iident].linked_sources():
                 if missing is False:
-                    print(event)
+                    print(iident)
                 else:
                     found = False
                     for relation in quest.relations:
@@ -251,7 +252,7 @@ def ident_network(common, exclude_cats, exclude_idents, ident):
         for key in sources:
             if key not in idents_level2_sources_found:
                 idents_level2_sources_found[key] = []
-        idents_level2_sources_found[key].append(sources[key])
+            idents_level2_sources_found[key].append(sources[key])
     print("Level 2")
     cnt = Counter(idents_level2_found)
     print(cnt)
@@ -275,13 +276,13 @@ def randomize(common):
         print('Plugin analyse is not enabled')
         sys.exit(1)
 
-    analyse_store_list = app.config.osint_analyse_store, os.listdir(os.path.join(common.docdir, app.config.osint_analyse_store))
-    analyse_cache_list = app.config.osint_analyse_cache, os.listdir(os.path.join(common.docdir, app.config.osint_analyse_cache))
+    analyse_store_list = app.config.osint_analyse_store, os.listdir(os.path.join(sourcedir, app.config.osint_analyse_store))
+    analyse_cache_list = app.config.osint_analyse_cache, os.listdir(os.path.join(sourcedir, app.config.osint_analyse_cache))
 
     for ddir in [analyse_store_list, analyse_cache_list]:
-        print(os.path.join(common.docdir, ddir[0]))
+        print(os.path.join(sourcedir, ddir[0]))
         for ffile in ddir[1]:
-            fname = os.path.join(common.docdir, ddir[0], ffile)
+            fname = os.path.join(sourcedir, ddir[0], ffile)
             print(ffile, end=' ')
             os.utime(fname, (os.path.getctime(fname), random_date(app.config.osint_analyse_ttl)))
         print()
@@ -304,12 +305,12 @@ def reports_clean(common, sources):
         print('Plugin analyse is not enabled')
         sys.exit(1)
 
-    analyse_cache_list = app.config.osint_analyse_report, os.listdir(os.path.join(common.docdir, app.config.osint_analyse_report))
+    analyse_cache_list = app.config.osint_analyse_report, os.listdir(os.path.join(sourcedir, app.config.osint_analyse_report))
 
     for ddir in [analyse_cache_list]:
         print(app.config.osint_analyse_report, ddir[0])
         for ffile in ddir[1]:
-            fname = os.path.join(common.docdir, ddir[0], ffile)
+            fname = os.path.join(sourcedir, ddir[0], ffile)
             try:
                 with open(fname, 'r') as f:
                     data = json.load(f)

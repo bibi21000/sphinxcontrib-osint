@@ -258,6 +258,9 @@ class Engine():
             wc2 = Counter(dict(wc[0])).most_common(most_commons)
             wcd = wcd | {k[0]:k[1] for k in wc2}
 
+        if not wcd:
+            return None
+
         output_dir = os.path.join(processor.env.app.outdir, '_images')
         os.makedirs(output_dir, exist_ok=True)
         # ~ filename = f'wordcloud_{hash(str(wc[0]))}_{width}x{height}.png'
@@ -317,7 +320,7 @@ class Engine():
         colormap = node.attributes.get('colormap', 'viridis')
         min_font_size = node.attributes.get('min-font-size', 12)
         max_font_size = node.attributes.get('max-font-size', 60)
-        description = node.attributes.get('description', 60)
+        description = node.attributes.get('description', 'Word cloud')
 
         # Générer l'image
         image_path = self.wordcloud_generate(processor,
@@ -326,6 +329,8 @@ class Engine():
             colormap, min_font_size, max_font_size, most_commons=most_commons,
             font_name=font_name
         )
+        if image_path is None:
+            return []
         # Créer le nœud image
         image_node = nodes.image()
         image_node['uri'] = '/' + image_path
@@ -378,7 +383,7 @@ class SpacyEngine(Engine):
         import subprocess
         import sys
         subprocess.check_call([sys.executable, "-m", "spacy", "download", module])
-        cls._imp_spacy.load("module")
+        return cls._imp_spacy.load(module)
 
     @classmethod
     def init_spacy(cls, env):
@@ -391,17 +396,17 @@ class SpacyEngine(Engine):
                 try:
                     cls.nlp = cls._imp_spacy.load("en_core_web_%s"%cls.mdl_size)
                 except OSError:
-                    logger.debug("Can't download english language for spacy.")
+                    logger.debug("Can't load english language for spacy.")
                     try:
-                        cls.download_spacy(f"{env.config.osint_text_translate}_core_news_%s"%cls.mdl_size)
-                    except subprocess.CalledProcessError:
+                        cls.nlp = cls.download_spacy(f"{env.config.osint_text_translate}_core_news_%s"%cls.mdl_size)
+                    except (subprocess.CalledProcessError, OSError):
                         logger.warning("Language %s for spacy can't be downloaded ... try to install english..."%env.config.osint_text_translate)
                         try:
-                            cls.download_spacy("en_core_web_%s"%cls.mdl_size)
-                        except subprocess.CalledProcessError:
+                            cls.nlp = cls.download_spacy("en_core_web_%s"%cls.mdl_size)
+                        except (subprocess.CalledProcessError, OSError):
                             logger.exception("Language %s for spacy can't be downloaded ... install by hand..."%env.config.osint_text_translate)
-                            cls.nlp = None
-            cls.nlp.max_length = 2000000
+            if cls.nlp is not None:
+                cls.nlp.max_length = 2000000
 
 class MoodEngine(NltkEngine):
     name = 'mood'
@@ -452,9 +457,12 @@ class MoodEngine(NltkEngine):
             data = self._imp_json.load(f)
         if self.name not in data or 'sentiment_general' not in data[self.name]:
             return []
+        sentiments = data[self.name]['sentiment_general']
+        if isinstance(sentiments, str):
+            sentiments = [sentiments]
         moods = []
         if processor.env.config.osint_analyse_moods is not None:
-            for m in data[self.name]['sentiment_general']:
+            for m in sentiments:
                 if m == "Positive":
                     m = processor.env.config.osint_analyse_moods[2]
                 elif m == "Negative":
@@ -463,7 +471,7 @@ class MoodEngine(NltkEngine):
                     m = processor.env.config.osint_analyse_moods[1]
                 moods.append(m)
         else :
-            moods = data[self.name]['sentiment_general']
+            moods = sentiments
         counter = Counter(moods)
         if "caption-%s"%self.name not in node:
             paragraph = nodes.paragraph('Mood :', 'Mood :')
@@ -713,10 +721,8 @@ class PeopleEngine(SpacyEngine, NltkEngine):
     def most_common(cls, data):
         if cls.name not in data:
             return {}
-        data1 = {}
-        for key in data[cls.name].keys():
-            data1[key] = data[cls.name].most_common()
-        return data1
+        return {key: Counter(dict(value)).most_common()
+            for key, value in data[cls.name].items()}
 
 
 class IdentEngine(SpacyEngine, NltkEngine):
@@ -735,7 +741,7 @@ class IdentEngine(SpacyEngine, NltkEngine):
         except Exception:
             logger.warning("Exception for lang %s : %s",lang, langf, exc_info=True)
             raise
-        clean_text = " ".join(all_words)
+        clean_text = f" {' '.join(all_words)} "
 
         # ~ print(orgs.keys(), idents.keys())
         ident_list = [
@@ -810,10 +816,8 @@ class IdentEngine(SpacyEngine, NltkEngine):
     def most_common(cls, data):
         if cls.name not in data:
             return {}
-        data1 = {}
-        for key in data[cls.name].keys():
-            data1[key] = data[cls.name].most_common()
-        return data1
+        return {key: Counter(dict(value)).most_common()
+            for key, value in data[cls.name].items()}
 
 class CountriesEngine(SpacyEngine, NltkEngine):
     name = 'countries'
@@ -869,13 +873,8 @@ class CountriesEngine(SpacyEngine, NltkEngine):
     def most_common(cls, data):
         if cls.name not in data:
             return {}
-        data1 = {}
-        if isinstance(data1[cls.name], list):
-            data1['countries'] = data[cls.name]['countries'].most_common()
-        else:
-            for key in data[cls.name].keys():
-                data1[key] = data[cls.name]['countries'].most_common()
-        return data1
+        return {key: Counter(dict(value)).most_common()
+            for key, value in data[cls.name].items()}
 
 
 class CitiesEngine(SpacyEngine, NltkEngine):
@@ -888,7 +887,7 @@ class CitiesEngine(SpacyEngine, NltkEngine):
         lang = cls._imp_langdetect.detect(clean_text)
         langf = cls._imp_iso639.Language.from_part1(lang)
         all_words = cls._imp_nltk_tokenize.word_tokenize(clean_text, language=langf.name.lower())
-        clean_text = " ".join(all_words)
+        clean_text = f" {' '.join(all_words)} "
 
         city_list = [
             cities[mot] for mot in cities.keys()
@@ -938,10 +937,8 @@ class CitiesEngine(SpacyEngine, NltkEngine):
     def most_common(cls, data):
         if cls.name not in data:
             return {}
-        data1 = {}
-        for key in data[cls.name].keys():
-            data1[key] = data[cls.name].most_common()
-        return data1
+        return {key: Counter(dict(value)).most_common()
+            for key, value in data[cls.name].items()}
 
 
 ENGINES = {

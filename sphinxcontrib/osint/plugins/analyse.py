@@ -213,7 +213,7 @@ class Analyse(PluginDirective):
             # ~ if name in domain._analyse_lists:
                 # ~ return domain._analyse_lists[name]
             if domain._analyse_list is None:
-                domain._analyse_list = env.config.osint_analyse_list
+                domain._analyse_list = os.path.join(env.srcdir, env.config.osint_analyse_list)
                 os.makedirs(domain._analyse_list, exist_ok=True)
             if name == '__all__':
                 files = ["__all__"] + cats
@@ -513,12 +513,12 @@ class Analyse(PluginDirective):
             analyse_file = os.path.join(ocsv.csv_store, f'{node["osint_name"]}_analyse.csv')
             with open(analyse_file, 'w') as csvfile:
                 spamwriter = cls._imp_csv.writer(csvfile, quoting=cls._imp_csv.QUOTE_ALL)
-                spamwriter.writerow(['name', 'label', 'description', 'content', 'cats'] + ['json'] if ocsv.with_json is True else [])
+                spamwriter.writerow(['name', 'label', 'description', 'content', 'cats'] + (['json'] if ocsv.with_json else []))
                 danalyses = processor.domain.quest.get_analyses(orgs=ocsv.orgs, cats=ocsv.cats, countries=ocsv.countries)
                 for analyse in danalyses:
                     danalyse = processor.domain.quest.analyses[analyse]
                     row = [danalyse.name, danalyse.label, danalyse.description,
-                           danalyse.content
+                           danalyse.content, ','.join(danalyse.cats)
                     ]
                     if ocsv.with_json:
                         result = processor.load_json_analyse(analyse)
@@ -757,6 +757,8 @@ class Analyse(PluginDirective):
 
             if ident.startswith(OSIntIdent.prefix) is False:
                 ident = OSIntIdent.prefix + '.' + ident
+            exclude_idents = [e if e.startswith(f'{OSIntIdent.prefix}.') else f'{OSIntIdent.prefix}.{e}'
+                for e in exclude_idents]
             idents_found = []
             idents_sources_found = {}
             for source in quest.sources:
@@ -769,7 +771,7 @@ class Analyse(PluginDirective):
                             continue
                         if idt[0] == ident:
                             for idtt in data['ident']['idents']:
-                                if idtt[0] != ident:
+                                if idtt[0] != ident and idtt[0] not in exclude_idents:
                                     try:
                                         qidtt = quest.idents[idtt[0]]
                                         lencats = len(qidtt.cats)
