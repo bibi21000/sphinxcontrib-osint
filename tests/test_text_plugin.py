@@ -27,6 +27,7 @@ def clean_state(monkeypatch):
     for name in ('_text_cache', '_text_store', '_youtube_cache'):
         monkeypatch.setattr(Text, name, None, raising=False)
     monkeypatch.setattr(Text, '_backend_failures', {})
+    monkeypatch.setattr(Text, '_backend_paused_until', {})
     monkeypatch.setattr(Text, '_argos_checked', set())
     monkeypatch.setattr(Plugin, '_host_last_fetch', {})
     monkeypatch.setattr(Plugin, '_failed',
@@ -812,3 +813,78 @@ def test_command_translate_without_text(command, monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     assert '"updated": 1' in result.output
     assert read(tmp_path)['title'] == 'AN ENGLISH TITLE WRITTEN FOR THIS TEST.'
+
+
+class TooManyRequests(Exception):
+    """Même nom de classe que l'exception de deep_translator"""
+
+
+def http_error(status):
+    import requests
+    return requests.HTTPError(str(status), response=SimpleNamespace(status_code=status))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    import time
+    now = [1000.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+    return now
+
+
+def limited(*backends, error=None):
+    def answer(backend, phrase):
+        if backend in backends:
+            raise error or TooManyRequests('slow down')
+        return phrase.upper()
+    return answer
+
+
+def names(calls):
+    return [c[0] for c in calls]
+
+
+def test_is_rate_limit():
+    from deep_translator import exceptions
+    assert Text._is_rate_limit(exceptions.TooManyRequests())
+    assert Text._is_rate_limit(http_error(429))
+    assert not Text._is_rate_limit(http_error(500))
+    assert not Text._is_rate_limit(ValueError())
+
+
+@pytest.mark.parametrize('error', [TooManyRequests('x'), http_error(429)])
+def test_rate_limit_pauses_google_without_retry(monkeypatch, clock, error):
+    calls = fake_translation(monkeypatch, limited('gtx', 'deep:google', error=error))
+    chain = ['gtx', 'deep:google', 'argos']
+    assert Text._translate_chunk('a', 'fr', 'en', chain, 0, retries=3) == 'A'
+    # un seul essai, et deep:google partage le quota de gtx
+    assert names(calls) == ['gtx', 'argos']
+    assert Text._backend_failures.get('gtx', 0) == 0
+
+
+def test_rate_limited_backend_is_used_again_after_pause(monkeypatch, clock):
+    fake_translation(monkeypatch, limited('deep:google'))
+    chain = ['deep:google', 'argos']
+    Text._translate_chunk('a', 'fr', 'en', chain, 0)
+    calls = fake_translation(monkeypatch)
+    clock[0] += Text._rate_limit_pause - 1
+    Text._translate_chunk('a', 'fr', 'en', chain, 0)
+    clock[0] += 2
+    Text._translate_chunk('a', 'fr', 'en', chain, 0)
+    assert names(calls) == ['argos', 'deep:google']
+
+
+def test_all_backends_paused(monkeypatch, clock):
+    calls = fake_translation(monkeypatch, limited('gtx'))
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            Text._translate_chunk('a', 'fr', 'en', ['gtx'], 0)
+    assert len(calls) == 1
+
+
+def test_paused_backend_is_not_revived_when_others_are_disabled(monkeypatch, clock):
+    calls = fake_translation(monkeypatch)
+    Text._backend_paused_until['google'] = clock[0] + 10
+    Text._backend_failures['argos'] = Text._backend_max_failures
+    Text._translate_chunk('a', 'fr', 'en', ['gtx', 'argos'], 0)
+    assert names(calls) == ['argos']

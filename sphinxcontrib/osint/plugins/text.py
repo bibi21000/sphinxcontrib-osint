@@ -503,6 +503,27 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
     # Backends that failed too often are skipped for the rest of the run
     _backend_failures = {}
     _backend_max_failures = 3
+    # Rate limited services are only paused : {service: time.monotonic() of the end}
+    _backend_paused_until = {}
+    _rate_limit_pause = 600
+
+    @classmethod
+    def _service(cls, backend):
+        """The remote service of a backend : the quota is shared between them"""
+        if backend in ('gtx', 'deep:google', 'google'):
+            return 'google'
+        return backend
+
+    @classmethod
+    def _is_paused(cls, backend):
+        return time.monotonic() < cls._backend_paused_until.get(cls._service(backend), 0)
+
+    @classmethod
+    def _is_rate_limit(cls, exc):
+        """deep_translator raises TooManyRequests, requests an HTTPError 429"""
+        if type(exc).__name__ == 'TooManyRequests':
+            return True
+        return getattr(getattr(exc, 'response', None), 'status_code', None) == 429
 
     @classmethod
     def _backends(cls, translator):
@@ -591,17 +612,23 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         Each backend gets `retries` extra attempts (exponential delay). A backend
         failing `_backend_max_failures` chunks in a row is disabled for the run, so
         a broken service (ie google consent page) does not slow down everything.
-        Raises the last exception if every backend fails.
+        A rate limited service is not retried : it is paused `_rate_limit_pause`
+        seconds, then used again.
+        Raises a RuntimeError if every backend fails or is paused.
         """
         last_exc = None
         errors = []
         backends = cls._backends(translator)
-        active = [b for b in backends
+        available = [b for b in backends if not cls._is_paused(b)]
+        active = [b for b in available
                   if cls._backend_failures.get(b, 0) < cls._backend_max_failures]
         if not active:  # everything disabled : give them all another chance
             cls._backend_failures.clear()
-            active = backends
+            active = available
         for backend in active:
+            # paused by a previous backend of the same service
+            if cls._is_paused(backend):
+                continue
             for attempt in range(retries + 1):
                 try:
                     trstd = cls._call_backend(backend, phrase, dest, dlang, sleep_seconds)
@@ -612,6 +639,14 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                     return trstd
                 except Exception as exc:
                     last_exc = exc
+                    if cls._is_rate_limit(exc):
+                        service = cls._service(backend)
+                        cls._backend_paused_until[service] = time.monotonic() + cls._rate_limit_pause
+                        errors.append(f"{backend}: {type(exc).__name__}: {exc}")
+                        log.warning(f"Translation with {backend} rate limited "
+                                    f"({type(exc).__name__}: {exc}) for url {url} ; "
+                                    f"{service} paused for {cls._rate_limit_pause} seconds")
+                        break
                     if attempt == retries:
                         errors.append(f"{backend}: {type(exc).__name__}: {exc}")
                     if attempt < retries:
@@ -621,6 +656,8 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                     log.warning(f"Translation with {backend} failed "
                                 f"({type(exc).__name__}: {exc}) for url {url}"
                                 f"{' ; disabled' if cls._backend_failures[backend] >= cls._backend_max_failures else ''}")
+        if not errors:
+            errors.append('all paused after a rate limit')
         raise RuntimeError('All translators failed -> ' + ' | '.join(errors)) from last_exc
 
     @classmethod
