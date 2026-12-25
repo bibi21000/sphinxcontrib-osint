@@ -167,18 +167,13 @@ def translate(common, sources):
             ret['noresult'] += 1
             continue
         didit = False
-        if 'text' in result:
-            didit2, lang = Text.update_text(app, result, src)
-        # ~ print(didit2, lang)
-        didit = didit or didit2
-        if 'title' in result:
-            didit2, lang = Text.update_title(app, result, src, src_lang=lang)
-        # ~ print(didit2, lang)
-        didit = didit or didit2
-        if 'excerpt' in result:
-            didit2, lang = Text.update_excerpt(app, result, src, src_lang=lang)
-        # ~ print(didit2, lang)
-        didit = didit or didit2
+        lang = None
+        for key, update in (('text', Text.update_text),
+                            ('title', Text.update_title),
+                            ('excerpt', Text.update_excerpt)):
+            if key in result:
+                didit2, lang = update(app, result, src, src_lang=lang)
+                didit = didit or didit2
         # ~ print(didit)
         if didit is True:
             Text.dump(app, data.sources[src].name, result)

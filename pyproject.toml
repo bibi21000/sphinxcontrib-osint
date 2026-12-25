@@ -117,7 +117,7 @@ exclude = ["venv**", "tests**", "example**", "private-gpt**", "docs**", "sphinxc
 #namespaces = false  # to disable scanning PEP 420 namespaces (true by default)
 
 [tool.setuptools.package-data]
-"sphinxcontrib.osint" = ["_templates/*.html", "_static/*.css", "plugins/webui_exts/*.json"]
+"*" = ["sphinxcontrib/osint/plugins/webui_exts/*.json"]
 
 [project.entry-points."sphinxcontrib.osint.plugin"]
 pdf = "sphinxcontrib.osint.plugins.pdf:Pdf"

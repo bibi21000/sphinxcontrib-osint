@@ -991,7 +991,7 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                         result['yt_title'] = txt
                     except Exception:
                         log.exception('Error translating yt_title %s' % url)
-                        result['yt_title'] = result['yt_title_orig']
+                        result['yt_title'] = yt.title
 
                 if cls.markdown_enabled(env):
                     cls.youtube_markdown(env, result, url, yt)
@@ -1171,7 +1171,9 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                 if dlang == dest:
                     return False, dlang
             except Exception:
-                log.exception('Error getting lang %s : %s' % (which, url))
+                # Rien à détecter (ex : '2026') : on garde le texte tel quel
+                log.warning('Error getting lang %s : %s' % (which, url), exc_info=True)
+                return False, None
         else:
             dlang = src_lang
         lang = dlang
