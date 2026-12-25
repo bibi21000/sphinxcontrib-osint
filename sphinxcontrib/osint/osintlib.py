@@ -2674,7 +2674,6 @@ class OSIntSource(OSIntItem):
             for plg in osint_plugins.get('source', []) + osint_plugins.get('directive', []):
                 plg.init_source(self.quest.sphinx_env, self)
         # ~ if self.auto_download and self.url is not None:
-            # ~ self.pdf(os.path.join(self.quest.sphinx_env.srcdir, self.quest.cache_file(self.name)), self.url)
 
     def linked_orgs(self, orgs=None):
         """Get the orgs linked to the object"""
@@ -2771,17 +2770,6 @@ class OSIntSource(OSIntItem):
     def linked_sources(self, sources=None):
         """Get the links of the object"""
         return [self.name]
-
-    def pdf(self, localf, url, timeout=30):
-        import pdfkit
-        log.debug("osint_source %s to %s" % (url, localf))
-        if os.path.isfile(localf):
-            return
-        try:
-            with self.time_limit(timeout):
-                pdfkit.from_url(url, localf)
-        except Exception:
-            log.exception('Exception downloading %s to %s' %(url, localf))
 
     def scrap(self, sig, url):
         pass

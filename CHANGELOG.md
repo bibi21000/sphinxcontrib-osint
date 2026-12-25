@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Removed
 
+- Remove wkhtmltopdf/pdfkit support : wkhtmltopdf is officially deprecated and archived as of early 2023, though it remains installable and functional on modern Ubuntu versions (including 22.04 LTS and 24.04 LTS) via Ubuntu repositories or legacy
+
 
 ## [0.7.0] - 2026/11/22
 

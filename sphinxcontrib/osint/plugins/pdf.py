@@ -26,17 +26,6 @@ class Pdf(PluginSource, SeleniumInterface, PlaywrightInterface):
     _pdf_store = None
     _pdf_cache = None
 
-    @reify_classmethod
-    def _imp_pdfkit(cls):
-        """Lazy loader for import pdfkit"""
-        import importlib
-        return importlib.import_module('pdfkit')
-
-    @classmethod
-    def pdfkit_fetch_pdf(cls, env, url, storef, wait=None, headless=None):
-        """Fetch url using selenium"""
-        cls._imp_pdfkit.from_url(url, storef)
-
     @classmethod
     def selenium_print_pdf(cls, env, driver, storef):
         """Print the page currently loaded in a selenium driver to the file storef.
@@ -182,8 +171,8 @@ class Pdf(PluginSource, SeleniumInterface, PlaywrightInterface):
             #   being detected as a bot).
             ('osint_pdf_generation', 'browser', ''),
             # Used only when osint_pdf_generation is 'legacy' :
-            # 'pdfkit' (no browser profile possible), 'selenium' or 'playwright'
-            ('osint_pdf_method', 'pdfkit', ''),
+            # 'playwright' or 'selenium'
+            ('osint_pdf_method', 'playwright', ''),
             # Browser and profile for the selenium and playwright methods
             # ('legacy' generation, or 'browser' generation without the text plugin).
             # When not set (None), the osint_text_* values are used.
@@ -235,14 +224,16 @@ class Pdf(PluginSource, SeleniumInterface, PlaywrightInterface):
                 methods = [(name, fetchers[name]) for name in cls.prioritize_engines(['playwright', 'selenium'], fetchmethod)]
             else:
                 method = env.config.osint_pdf_method
+                if method == 'pdfkit':
+                    # wkhtmltopdf is no longer used : old conf.py files still work
+                    log.warning("osint_pdf_method 'pdfkit' is no longer supported : using playwright")
+                    method = 'playwright'
                 if method == 'selenium':
                     methods = [(method, cls.selenium_fetch_pdf)]
                 elif method == 'playwright':
                     methods = [(method, cls.playwright_fetch_pdf)]
-                elif method == 'pdfkit':
-                    methods = [(method, cls.pdfkit_fetch_pdf)]
                 else:
-                    raise ValueError(f"Unknown osint_pdf_method {method!r} (pdfkit, selenium or playwright)")
+                    raise ValueError(f"Unknown osint_pdf_method {method!r} (playwright or selenium)")
                 if fetchmethod in ('playwright', 'selenium') and fetchmethod != method:
                     # The fetchmethod of the ident is the priority one : the configured method is the fallback
                     fetch = cls.playwright_fetch_pdf if fetchmethod == 'playwright' else cls.selenium_fetch_pdf
@@ -301,7 +292,8 @@ class Pdf(PluginSource, SeleniumInterface, PlaywrightInterface):
         """
         if cls._pdf_cache is None:
             cls._pdf_cache = env.config.osint_pdf_cache
-            os.makedirs(cls._pdf_cache, exist_ok=True)
+        # The returned path is relative to the source folder, not to the current one
+        os.makedirs(os.path.join(env.srcdir, cls._pdf_cache), exist_ok=True)
         return os.path.join(cls._pdf_cache, f"{source_name.replace(f'{cls.category}.', '')}.pdf")
 
     @classmethod
@@ -310,5 +302,6 @@ class Pdf(PluginSource, SeleniumInterface, PlaywrightInterface):
         """
         if cls._pdf_store is None:
             cls._pdf_store = env.config.osint_pdf_store
-            os.makedirs(cls._pdf_store, exist_ok=True)
+        # The returned path is relative to the source folder, not to the current one
+        os.makedirs(os.path.join(env.srcdir, cls._pdf_store), exist_ok=True)
         return os.path.join(cls._pdf_store, f"{source_name.replace(f'{cls.category}.', '')}.pdf")

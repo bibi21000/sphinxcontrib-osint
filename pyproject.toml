@@ -57,7 +57,7 @@ Changelog = "https://github.com/bibi21000/sphinxcontrib-osint/blob/master/CHANGE
 Documentation = "https://bibi21000.github.io/sphinxcontrib-osint/"
 
 [project.optional-dependencies]
-pdf = ['pdfkit']
+pdf = ['selenium', 'webdriver-manager', 'playwright']
 text = ['trafilatura', 'lxml_html_clean', 'translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix", "PyMuPDF", "pymupdf4llm", "selenium", "webdriver-manager", "playwright"]
 youtube = ['translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix"]
 analyse = ['nltk', 'textblob', 'spacy', 'wordcloud', 'python-iso639', 'matplotlib', 'pyfonts', 'better_profanity', 'torch', 'transformers', 'pyspellchecker', 'SentencePiece', 'protobuf', 'tiktoken']
@@ -75,7 +75,7 @@ webui_core = ['open-webui']
 bs_detect = ['click', 'requests', 'pandas', 'anthropic', 'matplotlib', 'tabulate', ]
 
 [dependency-groups]
-pdf = ['pdfkit']
+pdf = ['selenium', 'webdriver-manager', 'playwright']
 text = ['trafilatura', 'lxml_html_clean', 'translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix", "PyMuPDF", "pymupdf4llm", "selenium", "webdriver-manager", "playwright"]
 youtube = ['translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix"]
 analyse = ['nltk', 'textblob', 'spacy', 'wordcloud', 'python-iso639', 'matplotlib', 'pyfonts', 'better_profanity', 'torch', 'transformers', 'pyspellchecker', 'SentencePiece', 'protobuf', 'tiktoken']
