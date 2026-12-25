@@ -3531,25 +3531,17 @@ def get_external_src_data(env, role, attribute=None):
 
 
 def get_link_data(env, role):
+    """Return (display_text, url) from `url`, `title <url>` or `prefix <<url>>`"""
     text = role.text.strip()
-    orig_display_text = None
-    prefix_display_text = None
-    if '<<' in text and '>>' in text:
-        prefix_display_text, key = text.rsplit('<<', 1)
-        url = key[:-2].strip()
-    elif '<' in text and '>' in text:
-        orig_display_text, key = text.rsplit('<', 1)
-        url = key[:-1].strip()
-        orig_display_text = orig_display_text.strip()
-    else:
-        url = text
-    display_text = None
-
-    if orig_display_text is not None:
-        return orig_display_text, key
-    if prefix_display_text is not None:
-        return prefix_display_text + display_text, url
-    return url, url
+    if text.endswith('>>') and '<<' in text:
+        prefix, url = text.rsplit('<<', 1)
+        url = url[:-2].strip()
+        return prefix + url, url
+    if text.endswith('>') and '<' in text:
+        title, url = text.rsplit('<', 1)
+        url = url[:-1].strip()
+        return title.strip(), url
+    return text, text
 
 
 class OsintEntryXRefRole(AnyXRefRole):

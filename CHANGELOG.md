@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Changed
 
 - Update text plugin
+- Fix get_graphs, get_reports et get_csvs us country instead of countries
+- Fix date filter
+- Fix get_link_data
 
 
 ### Removed

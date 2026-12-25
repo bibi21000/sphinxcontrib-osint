@@ -824,7 +824,7 @@ class OSIntQuest(OSIntBase):
         else :
             if begin is None:
                 begin = self.date_begin_min
-            else:
+            if end is None:
                 end = self.date_end_max
             ret_dates = []
             for data in initial_data:
@@ -1305,9 +1305,10 @@ class OSIntQuest(OSIntBase):
             ret_countries = ret_cats
         else:
             ret_countries = []
+            countries = self.split_countries(countries)
             for graph in ret_cats:
                 for country in countries:
-                    if country == self.graphs[graph].country:
+                    if country in self.graphs[graph].countries:
                         ret_countries.append(graph)
                         break
 
@@ -1368,9 +1369,10 @@ class OSIntQuest(OSIntBase):
             ret_countries = ret_cats
         else:
             ret_countries = []
+            countries = self.split_countries(countries)
             for csv in ret_cats:
                 for country in countries:
-                    if country == self.csvs[csv].country:
+                    if country in self.csvs[csv].countries:
                         ret_countries.append(csv)
                         break
 
@@ -1430,9 +1432,10 @@ class OSIntQuest(OSIntBase):
             ret_countries = ret_cats
         else:
             ret_countries = []
+            countries = self.split_countries(countries)
             for report in ret_cats:
                 for country in countries:
-                    if country == self.reports[report].country:
+                    if country in self.reports[report].countries:
                         ret_countries.append(report)
                         break
 
