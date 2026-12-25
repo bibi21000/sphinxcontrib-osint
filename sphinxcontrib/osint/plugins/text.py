@@ -25,6 +25,7 @@ from sphinx.util import logging
 from .. import CollapseNode
 from ..interfaces import SeleniumInterface, PlaywrightInterface
 from . import reify_classmethod, PluginSource
+from . import markdownlib
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +75,12 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         return importlib.import_module('pymupdf')
 
     @reify_classmethod
+    def _imp_pymupdf4llm(cls):
+        """Lazy loader for import pymupdf4llm"""
+        import importlib
+        return importlib.import_module('pymupdf4llm')
+
+    @reify_classmethod
     def _imp_json(cls):
         """Lazy loader for import json"""
         import importlib
@@ -85,13 +92,19 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
             ('osint_text_enabled', False, 'html'),
             ('osint_text_store', 'text_store', ''),
             ('osint_text_cache', 'text_cache', ''),
-            ('osint_text_translator', 'google', ''),
+            # str or list of backends tried in order. 'deep:google', 'deep:mymemory' use
+            # deep_translator ; other names are passed to `translators` (bing, alibaba, ...)
+            ('osint_text_translator', ['gtx', 'deep:google', 'argos'], ''),
             ('osint_text_translate', None, ''),
             ('osint_text_original', False, ''),
             ('osint_text_youtube_download', False, ''),
             ('osint_text_youtube_cache', 'youtube_videos_cache', ''),
             ('osint_text_youtube_timeout', 180, ''),
             ('osint_text_raw', False, ''),
+            # Extract html, pdf and youtube subtitles as markdown, and translate
+            # it following its structure. Only for the new downloads : remove the
+            # json files of the cache to extract them again.
+            ('osint_text_markdown', False, 'html'),
             ('osint_text_delete', [], ''),
             ('osint_text_selenium', 'chrome', ''),
             # Browser profile for selenium (chrome, opera : user data dir + optional
@@ -143,6 +156,12 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         """Lazy loader for import translators"""
         import importlib
         return importlib.import_module('translators')
+
+    @reify_classmethod
+    def _imp_deep_translator(cls):
+        """Lazy loader for deep_translator (optional)"""
+        import importlib
+        return importlib.import_module('deep_translator')
 
     @reify_classmethod
     def _imp_langdetect(cls):
@@ -248,10 +267,18 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         return cls._imp_trafilatura.fetch_url(url)
 
     @classmethod
+    def markdown_enabled(cls, env):
+        return getattr(env.config, 'osint_text_markdown', False) is True
+
+    @classmethod
     def traf_extract(cls, html_content, include_formatting=True,
-            include_links=True, include_comments=True, with_metadata=True):
-        """Extract text from content using trafilatura"""
-        return cls._imp_json.loads(
+            include_links=True, include_comments=True, with_metadata=True,
+            markdown=False):
+        """Extract text from content using trafilatura.
+
+        :param markdown: the text is markdown (the metadata are unchanged).
+        """
+        result = cls._imp_json.loads(
             cls._imp_trafilatura.extract(
                 html_content,
                 include_formatting=include_formatting,
@@ -260,6 +287,86 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                 include_comments=include_comments,
                 with_metadata=with_metadata,
         ))
+        if markdown is True:
+            # Comments stay in their own field and metadata in theirs
+            text = cls._imp_trafilatura.extract(
+                html_content,
+                include_formatting=True,
+                output_format="markdown",
+                include_links=include_links,
+                include_tables=True,
+                include_comments=False,
+                with_metadata=False,
+            )
+            if text:
+                result['text'] = text
+                result['format'] = 'markdown'
+        return result
+
+    @classmethod
+    def pdf_extract(cls, env, path):
+        """Extract the text (markdown if enabled) and the metadata of a pdf file"""
+        with cls._imp_pymupdf.open(path) as doc:
+            text, markdown = None, False
+            if cls.markdown_enabled(env):
+                try:
+                    text = cls._imp_pymupdf4llm.to_markdown(doc)
+                    markdown = True
+                except Exception:
+                    log.exception("Can't convert %s to markdown (is pymupdf4llm installed ?) : plain text used" % path)
+            if text is None:
+                text = ''.join(page.get_text() for page in doc)
+            metadata = doc.metadata or {}
+        result = {
+            "title": metadata.get('title', 'unknown'),
+            "author": metadata.get('author', 'unknown'),
+            "hostname": None,
+            "date": metadata.get('modDate', 'unknown'),
+            "fingerprint": None,
+            "id": None,
+            "license": None,
+            "comments": None,
+            "language": None,
+            "image": None,
+            "pagetype": None,
+            "filedate": metadata.get('creationDate', 'unknown'),
+            "source": None,
+            "source-hostname": metadata.get('producer', 'unknown'),
+            "excerpt": None,
+            "categories": None,
+            "tags": metadata.get('keywords', 'unknown'),
+            "text": text,
+        }
+        if markdown:
+            result['format'] = 'markdown'
+        return result
+
+    @classmethod
+    def fetch_pdf_url(cls, env, url, pdff=None, timeout=90):
+        """Download a pdf and extract it. None if url doesn't return a pdf.
+
+        :param pdff: if not None, the downloaded pdf is also written to this file.
+        """
+        import requests
+        import tempfile
+        proxy = env.config.osint_socks_proxy or env.config.osint_http_proxy
+        resp = requests.get(url, headers=cls.traf_browser_headers(env), timeout=timeout,
+            proxies={'http': proxy, 'https': proxy} if proxy else None)
+        resp.raise_for_status()
+        if not resp.content.startswith(b'%PDF'):
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'source.pdf')
+            with open(path, 'wb') as f:
+                f.write(resp.content)
+            result = cls.pdf_extract(env, path)
+            if pdff is not None:
+                shutil.move(path, pdff)
+        result['source'] = url
+        result['source-hostname'] = urlsplit(url).hostname
+        result['hostname'] = urlsplit(url).hostname
+        return result
+
     '''
     @classmethod
     def split_text(cls, text, size=4000):
@@ -393,35 +500,132 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
             return False, text, dlang
     '''
 
+    # Backends that failed too often are skipped for the rest of the run
+    _backend_failures = {}
+    _backend_max_failures = 3
+
+    @classmethod
+    def _backends(cls, translator):
+        if translator is None:
+            translator = ['gtx', 'deep:google', 'bing', 'alibaba', 'argos']
+        if isinstance(translator, str):
+            translator = [translator]
+        return list(translator)
+
+    _argos_checked = set()
+
+    @classmethod
+    def _argos_translate(cls, phrase, dest, dlang):
+        """Offline translation with argos-translate (pip install argostranslate).
+
+        Language models are downloaded once on first use (needs network once).
+        Pairs without a direct model are pivoted through english.
+        """
+        import argostranslate.package as apkg
+        import argostranslate.translate as atr
+
+        def code(c):
+            return c.lower().split('-')[0] if c.lower() not in ('zh-tw',) else 'zt'
+
+        src, tgt = code(dlang), code(dest)
+
+        def ensure(a, b):
+            if (a, b) in cls._argos_checked:
+                return
+            langs = {l.code: l for l in atr.get_installed_languages()}
+            if a in langs and any(t.to_lang.code == b for t in langs[a].translations_from):
+                cls._argos_checked.add((a, b))
+                return
+            apkg.update_package_index()
+            for pkg in apkg.get_available_packages():
+                if pkg.from_code == a and pkg.to_code == b:
+                    apkg.install_from_path(pkg.download())
+                    cls._argos_checked.add((a, b))
+                    return
+            raise ValueError(f"No argos model for {a} -> {b}")
+
+        try:
+            ensure(src, tgt)
+            return atr.translate(phrase, src, tgt)
+        except ValueError:
+            if 'en' in (src, tgt):
+                raise
+            ensure(src, 'en')
+            ensure('en', tgt)
+            return atr.translate(phrase, src, tgt)
+
+    @classmethod
+    def _call_backend(cls, backend, phrase, dest, dlang, sleep_seconds):
+        if backend == 'argos':
+            return cls._argos_translate(phrase, dest, dlang)
+        if backend == 'gtx':
+            # Public Google endpoint : no consent page, no extra dependency
+            import requests
+            resp = requests.post(
+                'https://translate.googleapis.com/translate_a/single',
+                data={'client': 'gtx', 'sl': dlang, 'tl': dest, 'dt': 't', 'q': phrase},
+                headers={'User-Agent': 'Mozilla/5.0'}, timeout=30)
+            resp.raise_for_status()
+            trstd = ''.join(seg[0] for seg in resp.json()[0] if seg and seg[0])
+            time.sleep(sleep_seconds)
+            return trstd
+        if backend.startswith('deep:'):
+            name = backend[5:]
+            dt = cls._imp_deep_translator
+            klass = {'google': 'GoogleTranslator', 'mymemory': 'MyMemoryTranslator',
+                     'libre': 'LibreTranslator'}.get(name)
+            if klass is None:
+                raise ValueError(f"Unknown deep_translator backend {name}")
+            trstd = getattr(dt, klass)(source=dlang, target=dest).translate(phrase)
+            time.sleep(sleep_seconds)
+            return trstd
+        return cls._imp_translators.translate_text(
+            phrase, translator=backend, to_language=dest,
+            from_language=dlang, sleep_seconds=sleep_seconds)
+
     @classmethod
     def _translate_chunk(cls, phrase, dest, dlang, translator, sleep_seconds,
-                         retries=3, retry_delay=1.0, url=None):
-        """Traduit un morceau, avec `retries` nouvelles tentatives en cas d'erreur.
+                         retries=1, retry_delay=1.0, url=None):
+        """Translate one chunk, trying each backend in turn.
 
-        Attente entre deux tentatives : retry_delay * 2**tentative (1s, 2s, 4s...).
-        Lève l'exception de la dernière tentative si tout échoue.
+        Each backend gets `retries` extra attempts (exponential delay). A backend
+        failing `_backend_max_failures` chunks in a row is disabled for the run, so
+        a broken service (ie google consent page) does not slow down everything.
+        Raises the last exception if every backend fails.
         """
-        for attempt in range(retries + 1):
-            try:
-                trstd = cls._imp_translators.translate_text(
-                    phrase, translator=translator, to_language=dest,
-                    from_language=dlang, sleep_seconds=sleep_seconds)
-                # Une réponse vide pour un texte non vide = échec silencieux
-                if not trstd and phrase.strip():
-                    raise ValueError("Empty translation")
-                return trstd
-            except Exception as exc:
-                if attempt == retries:
-                    raise
-                delay = retry_delay * (2 ** attempt)
-                log.warning(f"Translation failed ({type(exc).__name__}: {exc}), "
-                            f"retry {attempt + 1}/{retries} in {delay:.1f}s "
-                            f"for url {url}")
-                time.sleep(delay)
+        last_exc = None
+        errors = []
+        backends = cls._backends(translator)
+        active = [b for b in backends
+                  if cls._backend_failures.get(b, 0) < cls._backend_max_failures]
+        if not active:  # everything disabled : give them all another chance
+            cls._backend_failures.clear()
+            active = backends
+        for backend in active:
+            for attempt in range(retries + 1):
+                try:
+                    trstd = cls._call_backend(backend, phrase, dest, dlang, sleep_seconds)
+                    # Empty answer for a non empty text = silent failure
+                    if not trstd and phrase.strip():
+                        raise ValueError("Empty translation")
+                    cls._backend_failures[backend] = 0
+                    return trstd
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == retries:
+                        errors.append(f"{backend}: {type(exc).__name__}: {exc}")
+                    if attempt < retries:
+                        time.sleep(retry_delay * (2 ** attempt))
+                        continue
+                    cls._backend_failures[backend] = cls._backend_failures.get(backend, 0) + 1
+                    log.warning(f"Translation with {backend} failed "
+                                f"({type(exc).__name__}: {exc}) for url {url}"
+                                f"{' ; disabled' if cls._backend_failures[backend] >= cls._backend_max_failures else ''}")
+        raise RuntimeError('All translators failed -> ' + ' | '.join(errors)) from last_exc
 
     @classmethod
-    def translate(cls, text, dest=None, url=None, sleep_seconds=1, translator='google',
-                  src_lang=None, retries=3, retry_delay=2.0):
+    def translate(cls, text, dest=None, url=None, sleep_seconds=1, translator=None,
+                  src_lang=None, retries=1, retry_delay=2.0):
         if dest is None:
             return False, text, None
         if src_lang is None:
@@ -433,16 +637,21 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         try:
             texts = cls.split_text(text, src_lang=src_lang)
             translated = []
+            failed = 0
             for phrase in texts:
                 try:
                     translated.append(cls._translate_chunk(
                         phrase, dest, dlang, translator, sleep_seconds,
                         retries=retries, retry_delay=retry_delay, url=url))
                 except Exception:
-                    # Toutes les tentatives ont échoué : on garde le texte d'origine
+                    # Every backend failed : keep the original text
+                    failed += 1
                     translated.append(phrase)
                     log.exception(f"Can't translate from {dlang} to {dest} for url {url} : "
-                                  f"{phrase[:20]} (len : {len(phrase)}) after {retries} retries")
+                                  f"{phrase[:20]} (len : {len(phrase)}) with all translators")
+            # Nothing translated at all : report it, so the text is not saved as done
+            if texts and failed == len(texts):
+                return False, text, dlang
             return True, '\n'.join(translated), dlang
         except Exception:
             log.exception(f"Can't translate from {dlang} to {dest} for url {url} : "
@@ -522,7 +731,7 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         return cls.prioritize_engines(['playwright', 'selenium', 'trafilatura'], fetchmethod)
 
     @classmethod
-    def save(cls, env, osts, timeout=360, update=False, before=None, sleep_translate=0.25):
+    def save(cls, env, osts, timeout=360, update=False, before=None, sleep_translate=1.25):
         """Download the page of a source only once.
 
         The html is fetched using playwright, then selenium, then trafilatura
@@ -569,7 +778,7 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                 """Extract the text with trafilatura. True if there's enough of it"""
                 nonlocal result, fetch_ok
                 try:
-                    extracted = cls.traf_extract(html)
+                    extracted = cls.traf_extract(html, markdown=cls.markdown_enabled(env))
                 except Exception:
                     return False
                 if extracted is None:
@@ -584,7 +793,23 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
             # directly to the one which worked for the previous pages
             # The fetchwait of the ident overrides osint_text_wait
             wait = osts.fetchwait if osts.fetchwait is not None else env.config.osint_text_wait
-            for engine in cls.host_engines(url, cls.fetch_engines(osts.fetchmethod)):
+            engines = cls.host_engines(url, cls.fetch_engines(osts.fetchmethod))
+
+            # A browser can't give the text of a pdf : download it
+            if cls.markdown_enabled(env) and parsed_url.path.lower().endswith('.pdf'):
+                cls.host_wait(env, url, delay=osts.fetchdelay)
+                try:
+                    with cls.time_limit(timeout):
+                        result = cls.fetch_pdf_url(env, url, pdff=pdff)
+                    if result is not None:
+                        fetch_ok = len(result.get('text') or '') > env.config.osint_text_minsize
+                        engines = []
+                except Exception:
+                    log.warning("Can't download the pdf %s" % url, exc_info=True)
+                finally:
+                    cls.host_done(url)
+
+            for engine in engines:
                 # Don't hammer the site : wait after the previous download
                 cls.host_wait(env, url, delay=osts.fetchdelay)
                 try:
@@ -642,33 +867,16 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         if os.path.isfile(cachef) or os.path.isfile(storef):
             return
         filename, file_extension = os.path.splitext(url)
-        if file_extension == '.pdf':
+        file_extension = file_extension.lower()
+        is_html = cls.markdown_enabled(env) and file_extension in ('.html', '.htm')
+        if file_extension == '.pdf' or is_html:
             try:
-                text = ''
-                doc = cls._imp_pymupdf.open(os.path.join(env.config.osint_local_store, url))
-                for page in doc:
-                  text += page.get_text()
-                metadata = doc.metadata
-                result = {
-                    "title": metadata['title'] if 'title' in metadata else 'unknown',
-                    "author": metadata['author'] if 'author' in metadata else 'unknown',
-                    "hostname": None,
-                    "date": metadata['modDate'] if 'modDate' in metadata else 'unknown',
-                    "fingerprint": None,
-                    "id": None,
-                    "license": None,
-                    "comments": None,
-                    "language": None,
-                    "image": None,
-                    "pagetype": None,
-                    "filedate": metadata['creationDate'] if 'creationDate' in metadata else 'unknown',
-                    "source": None,
-                    "source-hostname": metadata['producer'] if 'producer' in metadata else 'unknown',
-                    "excerpt": None,
-                    "categories": None,
-                    "tags": metadata['keywords'] if 'keywords' in metadata else 'unknown',
-                    "text": text,
-                }
+                path = os.path.join(env.config.osint_local_store, url)
+                if is_html:
+                    with open(path, 'rb') as f:
+                        result = cls.traf_extract(f.read(), markdown=True)
+                else:
+                    result = cls.pdf_extract(env, path)
                 _, lang = cls.update_text(env, result, url)
                 cls.update_title(env, result, url, src_lang=lang)
                 cls.update_excerpt(env, result, url, src_lang=lang)
@@ -748,7 +956,16 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
 
                 downloaded = cls.traf_fetch_url(env, url)
 
-                result = cls.traf_extract(downloaded)
+                if cls.markdown_enabled(env):
+                    try:
+                        result = cls.traf_extract(downloaded, markdown=True)
+                    except Exception:
+                        # The page is not needed to get the subtitles
+                        log.warning("Can't extract the page %s" % url, exc_info=True)
+                        result = {'text': None, 'title': None, 'excerpt': None}
+                    result['format'] = 'markdown'
+                else:
+                    result = cls.traf_extract(downloaded)
 
                 _, lang = cls.update_text(env, result, url)
                 cls.update_title(env, result, url, src_lang=lang)
@@ -768,7 +985,7 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                     if text_original is True:
                         result['yt_title_orig'] = yt.title
                     try:
-                        didit, txt, lang = cls.translate(yt.title, dest=dest, translator=env.config.osint_text_translate)
+                        didit, txt, lang = cls.translate(yt.title, dest=dest, translator=env.config.osint_text_translator)
                         if lang is not None:
                             result['yt_language'] = lang
                         result['yt_title'] = txt
@@ -776,27 +993,30 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                         log.exception('Error translating yt_title %s' % url)
                         result['yt_title'] = result['yt_title_orig']
 
-                if dest is not None and 'a.%s'%dest in yt.captions:
-                    acaption = 'a.%s'%dest
-                elif len(yt.captions) > 0:
-                    acaption = list(yt.captions.keys())[0].code
+                if cls.markdown_enabled(env):
+                    cls.youtube_markdown(env, result, url, yt)
                 else:
-                    acaption = 'a.uk'
-                caption = yt.captions[acaption]
-                caption_txt = caption.generate_txt_captions()
-                if text_original is True:
-                    result['yt_text_orig'] = caption_txt
-                if dest is None or 'a.%s'%dest == acaption:
-                    result['yt_text'] = caption_txt
-                else:
-                    try:
-                        caption_txt = cls.repair(caption_txt, env.config.osint_text_delete)
-                        didit, caption_txt, lang = cls.translate(caption_txt, dest=dest)
-                        if lang is not None:
-                            result['yt_language'] = lang
+                    if dest is not None and 'a.%s'%dest in yt.captions:
+                        acaption = 'a.%s'%dest
+                    elif len(yt.captions) > 0:
+                        acaption = list(yt.captions.keys())[0].code
+                    else:
+                        acaption = 'a.uk'
+                    caption = yt.captions[acaption]
+                    caption_txt = caption.generate_txt_captions()
+                    if text_original is True:
+                        result['yt_text_orig'] = caption_txt
+                    if dest is None or 'a.%s'%dest == acaption:
                         result['yt_text'] = caption_txt
-                    except Exception:
-                        log.exception('Error translating yt_text %s' % url)
+                    else:
+                        try:
+                            caption_txt = cls.repair(caption_txt, env.config.osint_text_delete)
+                            didit, caption_txt, lang = cls.translate(caption_txt, dest=dest, translator=env.config.osint_text_translator)
+                            if lang is not None:
+                                result['yt_language'] = lang
+                            result['yt_text'] = caption_txt
+                        except Exception:
+                            log.exception('Error translating yt_text %s' % url)
 
                 cls._dump(cachef, result)
 
@@ -845,21 +1065,92 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
             cls._dump(cachef, result)
 
     @classmethod
-    def update_text(cls, env, result, url, src_lang=None, force=False, sleep_translate=0.25):
+    def select_caption(cls, captions, dest=None):
+        """The best subtitles : written by a human before automatic ones, in the
+        destination language if possible. None if there is no subtitle."""
+        codes = [caption.code for caption in captions.keys()]
+        if not codes:
+            return None
+        if dest is not None:
+            for code in (dest, 'a.%s' % dest):
+                if code in codes:
+                    return code
+        manual = [code for code in codes if not code.startswith('a.')]
+        return (manual or codes)[0]
+
+    @classmethod
+    def youtube_markdown(cls, env, result, url, yt):
+        """Set the subtitles of the video, as markdown, in result['yt_text']"""
+        dest = env.config.osint_text_translate
+        code = cls.select_caption(yt.captions, dest)
+        if code is None:
+            log.warning("No subtitles for %s" % url)
+            return
+        title = result.get('yt_title_orig')
+        if title is None:
+            title = yt.title
+        text = markdownlib.srt_to_markdown(
+            yt.captions[code].generate_srt_captions(), url=url, title=title)
+        for badtext in env.config.osint_text_delete:
+            text = text.replace(badtext, '')
+        if env.config.osint_text_original is True:
+            result['yt_text_orig'] = text
+        src_lang = code[2:] if code.startswith('a.') else code
+        if dest is not None and src_lang.split('-')[0] != dest.split('-')[0]:
+            didit, text, lang = cls.translate_markdown(text, dest=dest, url=url,
+                src_lang=src_lang, translator=env.config.osint_text_translator)
+        else:
+            lang = src_lang
+        result['yt_language'] = lang
+        result['yt_text'] = text
+
+    @classmethod
+    def translate_markdown(cls, text, dest=None, url=None, sleep_seconds=1, translator=None,
+                  src_lang=None, retries=1, retry_delay=2.0):
+        """Like translate, but following the structure of the markdown"""
+        if dest is None:
+            return False, text, None
+        dlang = src_lang
+        try:
+            if dlang is None:
+                dlang = cls._imp_langdetect.detect(markdownlib.plain_text(text))
+            if dlang == dest:
+                return False, text, dlang
+
+            def chunk(phrase):
+                return cls._translate_chunk(phrase, dest, dlang, translator,
+                    sleep_seconds, retries=retries, retry_delay=retry_delay, url=url)
+
+            def split(value, size):
+                return cls.split_text(value, size=size, src_lang=dlang)
+
+            translated, done, total = markdownlib.translate_markdown(text, chunk, split=split)
+            if done < total:
+                log.warning("%s of %s parts not translated from %s to %s for url %s" % (
+                    total - done, total, dlang, dest, url))
+            if done == 0:
+                return False, text, dlang
+            return True, translated, dlang
+        except Exception:
+            log.exception(f"Can't translate from {dlang} to {dest} for url {url}")
+            return False, text, dlang
+
+    @classmethod
+    def update_text(cls, env, result, url, src_lang=None, force=False, sleep_translate=1.25):
         if env.config.osint_text_raw is False and 'raw_text' in result:
             del result['raw_text']
         return cls._update('text', env, result, url, src_lang=src_lang, force=force, sleep_translate=sleep_translate)
 
     @classmethod
-    def update_excerpt(cls, env, result, url, src_lang=None, force=False, sleep_translate=0.25):
+    def update_excerpt(cls, env, result, url, src_lang=None, force=False, sleep_translate=1.25):
         return cls._update('excerpt', env, result, url, src_lang=src_lang, force=force, sleep_translate=sleep_translate)
 
     @classmethod
-    def update_title(cls, env, result, url, src_lang=None, force=False, sleep_translate=0.25):
+    def update_title(cls, env, result, url, src_lang=None, force=False, sleep_translate=1.25):
         return cls._update('title', env, result, url, src_lang=src_lang, force=force, sleep_translate=sleep_translate)
 
     @classmethod
-    def _update(cls, which, env, result, url, src_lang=None, force=False, sleep_translate=0.25):
+    def _update(cls, which, env, result, url, src_lang=None, force=False, sleep_translate=1.25):
         didit = False
         if '%s_orig'%which in result and force is False:
             txtorig = result['%s_orig'%which]
@@ -870,11 +1161,13 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         else:
             txtjson = result[which]
         dest = env.config.osint_text_translate
+        markdown = which == 'text' and result.get('format') == 'markdown'
         if txtjson is None or txtjson == "":
             return False, None
         if src_lang is None:
             try:
-                dlang = cls._imp_langdetect.detect(txtjson)
+                dlang = cls._imp_langdetect.detect(
+                    markdownlib.plain_text(txtjson) if markdown else txtjson)
                 if dlang == dest:
                     return False, dlang
             except Exception:
@@ -888,9 +1181,18 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                     if force is True or '%s_orig'%which not in result:
                         result['%s_orig'%which] = result[which]
                 try:
-                    txt = cls.repair(txtorig, env.config.osint_text_delete)
+                    if markdown:
+                        # repair() removes blank lines and adds dots : it breaks markdown
+                        txt = txtorig
+                        for badtext in env.config.osint_text_delete:
+                            txt = txt.replace(badtext, '')
+                        translate = cls.translate_markdown
+                    else:
+                        txt = cls.repair(txtorig, env.config.osint_text_delete)
+                        translate = cls.translate
                     # ~ print(txt)
-                    didit, txt, lang = cls.translate(txt, dest=dest, url=url, src_lang=dlang, sleep_seconds=sleep_translate)
+                    didit, txt, lang = translate(txt, dest=dest, url=url, src_lang=dlang, sleep_seconds=sleep_translate,
+                                                  translator=env.config.osint_text_translator)
                     if lang is not None:
                         result['language'] = lang
                     # ~ print(txt)
@@ -928,7 +1230,7 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         with open(localfull, 'r') as f:
             result = cls._imp_json.loads(f.read())
 
-        if result['text'] is None:
+        if result['text'] is None and 'yt_text' not in result:
             text = f'Error getting text from {url}.\n'
             text += f'Create it manually, put it in {processor.env.config.osint_text_store}/{node["osint_name"]}.json and remove {processor.env.config.osint_text_cache}/{node["osint_name"]}.json\n'
             return nodes.literal_block(text, text, source=localf)
@@ -940,30 +1242,36 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         os.makedirs(dirname, exist_ok=True)
         shutil.copyfile(localfull, os.path.join(processor.builder.app.outdir, localf))
 
-        if 'yt_text' in result:
-            text = result['yt_text']
-            lines = text.split('\n')
+        markdown = result.get('format') == 'markdown'
+
+        def wrap(text):
+            if markdown:
+                return markdownlib.wrap_markdown(text, 120)
             ret = []
-            for line in lines:
+            for line in text.split('\n'):
                 ret.extend(textwrap.wrap(line, 120, break_long_words=False))
-            lines = '\n'.join(ret)
+            return '\n'.join(ret)
+
+        def block(lines):
+            retblock = nodes.literal_block(lines, lines, source=localf)
+            if markdown:
+                retblock['language'] = 'markdown'
+            return retblock
+
+        if 'yt_text' in result:
+            lines = wrap(result['yt_text'])
             retnode = CollapseNode("Video text","Video text")
             if 'yt_title' in result and result['yt_title'] is not None:
                 retnode += nodes.paragraph(f"Title : {result['yt_title']}",f"Title : {result['yt_title']}")
-            retnode += nodes.literal_block(lines, lines, source=localf)
+            retnode += block(lines)
         else:
-            text = result['text']
-            lines = text.split('\n')
-            ret = []
-            for line in lines:
-                ret.extend(textwrap.wrap(line, 120, break_long_words=False))
-            lines = '\n'.join(ret)
+            lines = wrap(result['text'])
             retnode = CollapseNode("Text","Text")
             if 'title' in result and result['title'] is not None:
                 retnode += nodes.paragraph(f"Title : {result['title']}",f"Title : {result['title']}")
             if 'excerpt' in result and result['excerpt'] is not None:
                 retnode += nodes.paragraph(f"Excerpt : {result['excerpt']}",f"Excerpt : {result['excerpt']}")
-            retnode += nodes.literal_block(lines, lines, source=localf)
+            retnode += block(lines)
 
         download_ref = addnodes.download_reference(
             '/'+localf,

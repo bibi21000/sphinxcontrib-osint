@@ -28,12 +28,19 @@ from sphinx.util import logging
 from .plugins import collect_plugins
 from .osintlib import OSIntQuest
 try:
-    from .semanticlib import SemanticIndex, make_embedder, rrf_fuse
+    from .semanticlib import (SemanticIndex, make_embedder, rrf_fuse,
+                              EmbeddingScan, scan_embeddings, probe_embedder,
+                              fix_embeddings, embeddings_summary)
     _SEMANTIC_IMPORT_ERROR = None
 except ImportError as _e:  # numpy absent: recherche lexicale uniquement
     SemanticIndex = None
     make_embedder = None
     rrf_fuse = None
+    EmbeddingScan = None
+    scan_embeddings = None
+    probe_embedder = None
+    fix_embeddings = None
+    embeddings_summary = None
     _SEMANTIC_IMPORT_ERROR = str(_e)
 
 logger = logging.getLogger(__name__)
@@ -1234,13 +1241,17 @@ class XapianIndexer:
         if need_compact:
             self._compact_index(progress_callback)
 
-    def compact(self, progress_callback=print):
+    def compact(self, progress_callback=print, embeddings=True):
         """Point d'entrée public pour déclencher un compactage à la
         demande (ex: commande CLI `osint_index compact`), indépendamment
-        du compteur automatique de index_quest()."""
-        return self._compact_index(progress_callback)
+        du compteur automatique de index_quest().
 
-    def _compact_index(self, progress_callback=print):
+        `embeddings`: purge d'abord les vecteurs inutilisables (invalides,
+        sans empreinte, trop de chunks...), qui n'occupent de la place que
+        pour rien et que le prochain `embed`/`build` recalculera."""
+        return self._compact_index(progress_callback, prune_embeddings=embeddings)
+
+    def _compact_index(self, progress_callback=print, prune_embeddings=False):
         """Compacte la base Xapian sur disque.
 
         Le backend glass ne récupère pas tout seul l'espace libéré par les
@@ -1256,11 +1267,28 @@ class XapianIndexer:
         Xapian ne compacte pas "en place": on compacte vers un répertoire
         temporaire, puis on bascule dessus.
 
+        Garde-fous: un index abîmé n'est pas compacté (on risquerait de
+        propager la corruption: `repair` d'abord), et la copie compactée est
+        vérifiée (ouverture + nombre de documents) AVANT de remplacer
+        l'original.
+
         Retourne True si le compactage a réussi, False sinon.
         """
         if not os.path.exists(self.db_path):
             progress_callback("✓ No index to compact yet")
             return False
+
+        try:
+            errors = xapian.Database.check(self.db_path, xapian.DBCHECK_SHORT_TREE)
+        except Exception as e:
+            errors = f"{type(e).__name__}: {e}"
+        if errors:
+            progress_callback(f"✗ The index looks damaged ({errors}): not compacting, run `repair` first")
+            return False
+
+        if prune_embeddings and EmbeddingScan is not None:
+            if self._prune_embeddings(progress_callback) is None:
+                return False
 
         tmp_path = f"{self.db_path}.compact.tmp"
         backup_path = f"{self.db_path}.pre-compact"
@@ -1273,8 +1301,17 @@ class XapianIndexer:
         try:
             progress_callback("✓ Compacting index")
             src_db = xapian.Database(self.db_path)
+            expected_docs = src_db.get_doccount()
             src_db.compact(tmp_path)
             src_db.close()
+
+            # la copie compactée doit s'ouvrir et contenir autant de documents
+            check_db = xapian.Database(tmp_path)
+            got_docs = check_db.get_doccount()
+            check_db.close()
+            if got_docs != expected_docs:
+                raise RuntimeError(
+                    f"compacted copy holds {got_docs} documents, expected {expected_docs}")
 
             os.rename(self.db_path, backup_path)
             os.rename(tmp_path, self.db_path)
@@ -1302,6 +1339,70 @@ class XapianIndexer:
                 os.rename(backup_path, self.db_path)
             shutil.rmtree(tmp_path, ignore_errors=True)
             return False
+
+    def _prune_embeddings(self, progress_callback=print):
+        """Efface les vecteurs inutilisables (cf. fix_embeddings). Retourne
+        le nombre de documents nettoyés, ou None si l'index est verrouillé
+        par un autre processus (rien n'est alors modifié)."""
+        try:
+            db = xapian.WritableDatabase(self.db_path, xapian.DB_OPEN)
+        except xapian.DatabaseLockError:
+            progress_callback("✗ The index is being written by another process (build?), try again later")
+            return None
+        try:
+            report = scan_embeddings(db, self._embed_slots(), self.semantic, progress_callback)
+            n = 0
+            if report['damaged']:
+                n = fix_embeddings(db, report, progress_callback=progress_callback)
+                progress_callback(f"✓ Embeddings: unusable vectors removed on {n} document(s) "
+                                  "(recomputed by `embed` or the next `build`)")
+            else:
+                progress_callback(f"✓ Embeddings: nothing to prune ({report['vectors']} vectors)")
+            return n
+        finally:
+            db.close()
+
+    def _embed_slots(self):
+        return (self.SLOT_TITLE, self.SLOT_DESCRIPTION, self.SLOT_CONTENT)
+
+    def embed(self, progress_callback=print):
+        """Calcule les vecteurs manquants ou obsolètes SANS réindexer le
+        lexical (commande CLI `embed`; la même passe est faite par `build`).
+        Idéal après `repair` ou un changement de modèle. Incrémental: seuls
+        les documents dont le texte/modèle/découpage ont changé sont
+        recalculés. Retourne le nombre de documents (ré)embeddés, ou None si
+        rien n'a pu être fait (pas d'embedder, serveur injoignable, index
+        verrouillé ou absent)."""
+        if self.semantic is None:
+            progress_callback("✗ No embedder: " + (
+                self._semantic_error or "osint_xapian_embedder is not set in conf.py"))
+            return None
+        if not os.path.exists(self.db_path):
+            progress_callback("✗ No index found: run `build` first")
+            return None
+        for line in self.semantic.embedder.describe():
+            progress_callback(f"    {line}")
+        embedder = self.semantic.embedder
+        if hasattr(embedder, 'check'):
+            ok, lines = embedder.check()
+            for line in lines:
+                progress_callback(f"    {line}")
+            if not ok:
+                progress_callback("✗ Embedding server unavailable: nothing was changed")
+                return None
+        try:
+            db = xapian.WritableDatabase(self.db_path, xapian.DB_OPEN)
+        except xapian.DatabaseLockError:
+            progress_callback("✗ The index is being written by another process (build?), try again later")
+            return None
+        try:
+            n = self.semantic.index_embeddings(
+                db, self.SLOT_TITLE, self.SLOT_DESCRIPTION, self.SLOT_CONTENT, progress_callback)
+            db.commit()
+        finally:
+            db.close()
+        progress_callback(f"✓ Embeddings: {n} documents updated")
+        return n
 
     @staticmethod
     def _du(path):
@@ -1346,16 +1447,41 @@ class XapianIndexer:
                     raise
                 db.reopen()
 
-    def _scan_database(self, path, progress_callback=print):
+    def _scan_tables(self, db):
+        """Parcourt en entier les tables de termes, de synonymes et
+        d'orthographe. C'est ce que fait la recherche (facettes pays/types:
+        `allterms`) — une table tronquée (disque plein, arrêt brutal) ne se
+        voit parfois qu'en la lisant, p.ex. « DatabaseError: EOF reading
+        block N ». Retourne un message d'erreur, ou None."""
+        stage = 'terms'
+        try:
+            for _ in db.allterms():
+                pass
+            stage = 'synonyms'
+            for term in db.synonym_keys():
+                for _ in db.synonyms(term):
+                    pass
+            stage = 'spelling dictionary'
+            for _ in db.spellings():
+                pass
+        except Exception as e:
+            return f"{stage} table unreadable ({type(e).__name__}: {e})"
+        return None
+
+    def _scan_database(self, path, progress_callback=print, embeddings=True):
         """Diagnostic en lecture seule d'une base Xapian.
 
         Combine le contrôle de structure de Xapian (`Database.check`, tous
-        les blocs) et la lecture effective de chaque document, car une
-        corruption partielle laisse parfois la base ouvrable alors que
-        certains documents sont illisibles."""
+        les blocs), le parcours complet des tables de termes et la lecture
+        effective de chaque document, car une corruption partielle laisse
+        parfois la base ouvrable alors que certains documents sont
+        illisibles. Les vecteurs d'embedding sont contrôlés dans la même
+        passe (`report['embeddings']`, cf. semanticlib.EmbeddingScan)."""
         report = {'opens': False, 'open_error': None, 'check_error': None,
                   'doccount': 0, 'postlist_error': None, 'count_mismatch': False,
-                  'readable': [], 'unreadable': [], 'schema_version': None}
+                  'terms_error': None,
+                  'readable': [], 'unreadable': [], 'schema_version': None,
+                  'embeddings': None}
         try:
             db = xapian.Database(path)
         except Exception as e:
@@ -1374,6 +1500,11 @@ class XapianIndexer:
             report['schema_version'] = version.decode('utf-8') if isinstance(version, bytes) else version
         except Exception:
             pass
+        progress_callback("  reading term tables")
+        report['terms_error'] = self._scan_tables(db)
+        emb_scan = None
+        if embeddings and EmbeddingScan is not None:
+            emb_scan = EmbeddingScan(db, self._embed_slots(), self.semantic)
 
         from_range = False
         try:
@@ -1391,8 +1522,13 @@ class XapianIndexer:
         total = len(docids)
         for i, docid in enumerate(docids, 1):
             try:
-                self._read_document(db, docid)
+                doc = self._read_document(db, docid)
                 report['readable'].append(docid)
+                if emb_scan is not None:
+                    try:
+                        emb_scan.feed(docid, doc)
+                    except Exception as e:
+                        emb_scan.invalid[docid] = f"cannot be checked ({type(e).__name__})"
             except xapian.DocNotFoundError:
                 if not from_range:
                     report['unreadable'].append(docid)
@@ -1400,6 +1536,8 @@ class XapianIndexer:
                 report['unreadable'].append(docid)
             if i % 5000 == 0:
                 progress_callback(f"  scanned {i}/{total} documents")
+        if emb_scan is not None:
+            report['embeddings'] = emb_scan.report()
         db.close()
         return report
 
@@ -1411,6 +1549,8 @@ class XapianIndexer:
             problems.append(f"structure check: {report['check_error']}")
         if report['postlist_error']:
             problems.append(f"postings table unreadable ({report['postlist_error']})")
+        if report.get('terms_error'):
+            problems.append(report['terms_error'])
         if report['count_mismatch']:
             problems.append("document count does not match the postings table")
         if report['unreadable']:
@@ -1486,23 +1626,63 @@ class XapianIndexer:
         progress_callback("✓ Index discarded" + (f" (kept as {backup})" if backup else ""))
         return backup
 
-    def repair(self, progress_callback=print, check_only=False, keep_backup=True):
+    def _print_embedding_report(self, emb, progress_callback=print):
+        """Affiche le bilan du contrôle des vecteurs (cf. _scan_database)."""
+        if emb is None:
+            progress_callback("  Embeddings: not checked")
+            return
+        if not emb['vectors'] and not emb['problems'] and not emb['todo'] and not emb['enabled']:
+            progress_callback("✓ Embeddings: none stored (no embedder configured)")
+            return
+        mb = emb['vector_bytes'] / 1_000_000
+        progress_callback(
+            f"{'✗' if emb['damaged'] else '✓'} Embeddings: {emb['vectors']} vectors on "
+            f"{emb['with_vectors']}/{emb['docs']} documents, {mb:.1f} MB"
+            + (f", model {emb['model']}, dimension {emb['dim']}" if emb['model'] else ""))
+        for problem in emb['problems']:
+            progress_callback(f"✗ Embeddings: {problem}")
+        for note in emb['notes']:
+            progress_callback(f"  ! Embeddings: {note}")
+
+    def probe_embedder(self, stored_dim=0, progress_callback=print):
+        """Sonde le serveur d'embeddings (embedding de test) et compare sa
+        dimension à celle de l'index. True si tout va bien (ou si aucun
+        embedder n'est configuré: rien à sonder)."""
+        if self.semantic is None:
+            return True
+        ok, message = probe_embedder(self.semantic.embedder, stored_dim)
+        progress_callback(f"{'✓' if ok else '✗'} {message[0].upper() + message[1:]}")
+        return ok
+
+    def repair(self, progress_callback=print, check_only=False, keep_backup=True,
+               embeddings=True, drop_embeddings=False):
         """Diagnostique et répare l'index Xapian sur disque.
 
         1. reprend un compactage interrompu (`.pre-compact` / `.compact.tmp`);
-        2. contrôle la structure et la lisibilité de chaque document;
+        2. contrôle la structure, les tables de termes, la lisibilité de
+           chaque document ET (si `embeddings`) la cohérence des vecteurs
+           d'embedding, en une seule passe;
         3. si la base est abîmée mais ouvrable, recopie ce qui est lisible
            dans une base neuve et la substitue (l'ancienne est conservée en
            `.corrupt-<horodatage>`). Les documents perdus sont réindexés par
-           le prochain `build` (indexation incrémentale par empreinte).
+           le prochain `build` (indexation incrémentale par empreinte);
+        4. efface les vecteurs invalides (sur la base neuve, ou en place si
+           seuls les vecteurs sont abîmés — c'est de la donnée dérivée, sans
+           copie de sauvegarde). Les documents concernés, comme ceux jamais
+           ou mal embeddés, sont recalculés par `embed` (ou `build`).
+           `drop_embeddings` efface TOUS les vecteurs (changement de
+           dimension du modèle...).
 
         Une base qui ne s'ouvre plus du tout n'est pas récupérable
         (-> `discard()` puis `build`). Retourne un dict
-        {'status', 'salvaged', 'lost', 'backup'} où status vaut
-        'missing', 'locked', 'healthy', 'damaged' (check_only),
-        'repaired' ou 'unrecoverable'.
+        {'status', 'salvaged', 'lost', 'backup', 'embeddings', 'embed_todo'}
+        où status vaut 'missing', 'locked', 'healthy', 'damaged'
+        (check_only), 'repaired' ou 'unrecoverable'; 'embeddings' est le
+        bilan des vecteurs (ou None) et 'embed_todo' le nombre de documents à
+        (ré)embedder.
         """
-        result = {'status': None, 'salvaged': 0, 'lost': 0, 'backup': None}
+        result = {'status': None, 'salvaged': 0, 'lost': 0, 'backup': None,
+                  'embeddings': None, 'embed_todo': 0}
         with self._read_db_lock:
             self._read_db = None
         tmp_path = f"{self.db_path}.compact.tmp"
@@ -1537,15 +1717,24 @@ class XapianIndexer:
                 pass   # base abîmée: le diagnostic ci-dessous le dira
 
         # 3. diagnostic
-        progress_callback("✓ Checking index (structure + every document)")
-        report = self._scan_database(self.db_path, progress_callback)
+        progress_callback("✓ Checking index (structure, terms, every document"
+                          + (", embeddings)" if embeddings else ")"))
+        report = self._scan_database(self.db_path, progress_callback, embeddings=embeddings)
         if not report['opens']:
             progress_callback(f"✗ The index cannot be opened: {report['open_error']}")
             progress_callback("  Not recoverable: use `repair --rebuild` to rebuild it from the sources")
             result['status'] = 'unrecoverable'
             return result
         problems = self._report_problems(report)
-        if not problems:
+        emb = report['embeddings']
+        result['embeddings'] = emb
+        if embeddings:
+            self._print_embedding_report(emb, progress_callback)
+        emb_damaged = bool(emb and emb['damaged'])
+        result['embed_todo'] = emb['todo'] if emb else 0
+        if drop_embeddings and emb:
+            result['embed_todo'] = emb['docs'] - emb['no_text']
+        if not problems and not emb_damaged and not drop_embeddings:
             progress_callback(f"✓ Index is healthy ({len(report['readable'])} documents)")
             if not check_only:
                 for leftover in (tmp_path, backup_path, repair_tmp):
@@ -1559,26 +1748,51 @@ class XapianIndexer:
             progress_callback(f"✗ {problem}")
         result['lost'] = len(report['unreadable'])
         if check_only:
-            result['status'] = 'damaged'
+            result['status'] = 'damaged' if (problems or emb_damaged) else 'healthy'
             return result
 
         # 4. récupération: copie de tout ce qui est lisible
-        progress_callback("✓ Salvaging readable documents into a new index")
-        if os.path.exists(repair_tmp):
-            shutil.rmtree(repair_tmp, ignore_errors=True)
-        try:
-            saved, lost = self._salvage(self.db_path, repair_tmp,
-                                        report['readable'] + report['unreadable'], progress_callback)
-            if not self._opens(repair_tmp):
-                raise RuntimeError("the rebuilt index does not open")
-        except Exception:
-            logger.exception("Error repairing index, keeping the original database")
-            shutil.rmtree(repair_tmp, ignore_errors=True)
-            progress_callback("✗ Repair failed, the original index was left untouched "
-                              "(use `repair --rebuild` to rebuild from the sources)")
-            result['status'] = 'unrecoverable'
-            return result
+        saved, lost = len(report['readable']), []
+        if problems:
+            progress_callback("✓ Salvaging readable documents into a new index")
+            if os.path.exists(repair_tmp):
+                shutil.rmtree(repair_tmp, ignore_errors=True)
+            try:
+                saved, lost = self._salvage(self.db_path, repair_tmp,
+                                            report['readable'] + report['unreadable'], progress_callback)
+                if not self._opens(repair_tmp):
+                    raise RuntimeError("the rebuilt index does not open")
+            except Exception:
+                logger.exception("Error repairing index, keeping the original database")
+                shutil.rmtree(repair_tmp, ignore_errors=True)
+                progress_callback("✗ Repair failed, the original index was left untouched "
+                                  "(use `repair --rebuild` to rebuild from the sources)")
+                result['status'] = 'unrecoverable'
+                return result
         result['salvaged'], result['lost'] = saved, len(lost)
+
+        # 4 bis. vecteurs d'embedding: sur la base neuve si on a recopié, sinon en place
+        if emb is not None and (emb_damaged or drop_embeddings):
+            fix_path = repair_tmp if problems else self.db_path
+            try:
+                wdb = xapian.WritableDatabase(fix_path, xapian.DB_OPEN)
+                try:
+                    cleared = fix_embeddings(wdb, emb, drop_all=drop_embeddings,
+                                             progress_callback=progress_callback)
+                finally:
+                    wdb.close()
+                progress_callback(f"✓ Embeddings: vectors cleared on {cleared} document(s)")
+            except Exception:
+                logger.exception("Error repairing embeddings")
+                if problems:
+                    shutil.rmtree(repair_tmp, ignore_errors=True)
+                progress_callback("✗ Embedding repair failed, the index was left untouched "
+                                  "(use `repair --drop-embeddings`, or `repair --rebuild`)")
+                result['status'] = 'unrecoverable'
+                return result
+            if not problems:
+                result['status'] = 'repaired'
+                return result
 
         # 5. bascule (l'ancienne base est conservée sauf keep_backup=False)
         corrupt = f"{self.db_path}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -2342,6 +2556,33 @@ class XapianIndexer:
         print("\n=== Index stats ===")
         print(f"Number of documents: {db.get_doccount()}")
         print(f"Last update: {db.get_lastdocid()}")
+        if os.path.isdir(self.db_path):
+            print(f"Size on disk: {self._du(self.db_path) / 1_000_000:.1f} MB")
+        runs = db.get_metadata('runs_since_compact')
+        if runs:
+            runs = runs.decode('utf-8') if isinstance(runs, bytes) else runs
+            print(f"Builds since last compaction: {runs} (automatic every {self.COMPACT_EVERY})")
+        if embeddings_summary is None:
+            print(f"Embeddings: unavailable ({_SEMANTIC_IMPORT_ERROR})")
+            return
+        try:
+            emb = embeddings_summary(db)
+        except Exception as e:
+            print(f"Embeddings: unreadable ({type(e).__name__}: {e}), run `check`")
+            return
+        if not emb['docs']:
+            print("Embeddings: none stored")
+        else:
+            print(f"Embeddings: {emb['vectors']} vectors on {emb['docs']} documents, "
+                  f"{emb['bytes'] / 1_000_000:.1f} MB")
+            print(f"  model {emb['model'] or '?'}, dimension {emb['dim'] or '?'}, "
+                  f"generation {emb['generation'][:8] or '?'}")
+        if self.semantic is not None:
+            print(f"  configured embedder: {self.semantic.embedder.name}")
+            if emb['docs'] and emb['model'] != self.semantic.embedder.name:
+                print("  ! the index was vectorised with another model: run `embed` to recompute")
+        else:
+            print("  configured embedder: none")
 
 
 def add_sidebar_css(app):

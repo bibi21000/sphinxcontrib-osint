@@ -58,8 +58,8 @@ Documentation = "https://bibi21000.github.io/sphinxcontrib-osint/"
 
 [project.optional-dependencies]
 pdf = ['pdfkit']
-text = ['trafilatura', 'lxml_html_clean', 'translators', 'langdetect', "pytubefix", "PyMuPDF", "selenium", "webdriver-manager", "playwright"]
-youtube = ['translators', 'langdetect', "pytubefix"]
+text = ['trafilatura', 'lxml_html_clean', 'translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix", "PyMuPDF", "pymupdf4llm", "selenium", "webdriver-manager", "playwright"]
+youtube = ['translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix"]
 analyse = ['nltk', 'textblob', 'spacy', 'wordcloud', 'python-iso639', 'matplotlib', 'pyfonts', 'better_profanity', 'torch', 'transformers', 'pyspellchecker', 'SentencePiece', 'protobuf', 'tiktoken']
 whois = ["python-whois"]
 ai = ["transformers", "torch", "pyspellchecker", "language-tool-python", "textblob", "hunspell", "rouge", "nltk"]
@@ -76,8 +76,8 @@ bs_detect = ['click', 'requests', 'pandas', 'anthropic', 'matplotlib', 'tabulate
 
 [dependency-groups]
 pdf = ['pdfkit']
-text = ['trafilatura', 'lxml_html_clean', 'translators', 'langdetect', "pytubefix", "PyMuPDF", "selenium", "webdriver-manager", "playwright"]
-youtube = ['translators', 'langdetect', "pytubefix"]
+text = ['trafilatura', 'lxml_html_clean', 'translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix", "PyMuPDF", "pymupdf4llm", "selenium", "webdriver-manager", "playwright"]
+youtube = ['translators', 'deep-translator', 'argostranslate', 'langdetect', "pytubefix"]
 analyse = ['nltk', 'textblob', 'spacy', 'wordcloud', 'python-iso639', 'matplotlib', 'pyfonts', 'better_profanity', 'torch', 'transformers', 'pyspellchecker', 'SentencePiece', 'protobuf', 'tiktoken']
 whois = ["python-whois"]
 ai = ["transformers", "torch", "pyspellchecker", "language-tool-python", "textblob", "hunspell", "rouge", "nltk"]
@@ -117,7 +117,7 @@ exclude = ["venv**", "tests**", "example**", "private-gpt**", "docs**", "sphinxc
 #namespaces = false  # to disable scanning PEP 420 namespaces (true by default)
 
 [tool.setuptools.package-data]
-"*" = ["sphinxcontrib/osint/plugins/webui_exts/*.json"]
+"sphinxcontrib.osint" = ["_templates/*.html", "_static/*.css", "plugins/webui_exts/*.json"]
 
 [project.entry-points."sphinxcontrib.osint.plugin"]
 pdf = "sphinxcontrib.osint.plugins.pdf:Pdf"

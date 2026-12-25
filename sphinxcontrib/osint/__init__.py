@@ -3271,7 +3271,7 @@ class IndexGlobal(Index):
         datas += self.domain.get_entries_plugins(related=False)
 
         if datas == []:
-            return [], True
+            return []
         datas = sorted(datas, key=lambda data: data[1])
 
         return datas
@@ -3293,7 +3293,7 @@ class IndexRelated(Index):
         datas += self.domain.get_entries_plugins(related=True)
 
         if datas == []:
-            return [], True
+            return []
         datas = sorted(datas, key=lambda data: data[1])
 
         return datas

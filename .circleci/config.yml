@@ -1,0 +1,294 @@
+# CircleCI pipeline of sphinxcontrib-osint.
+#
+#   lint ──┬─> test (Python 3.11 ... 3.14, in parallel) ──> build
+#          └─> audit (pip-audit, never blocking)
+#
+#   tag v<version> ──> lint ──> test ──> build ──> check_tag_version ──> gh_release
+#
+#   Python 3.9 and 3.10 are not tested : sphinx==8.2.3 needs Python >= 3.11.
+#   The documentation is built by .github/workflows/sphinx.yml.
+#
+# Secrets used: CODECOV_TOKEN (upload of the coverage and of the test results).
+# The release workflow needs a context "github-release" holding GITHUB_TOKEN (a
+# token with the contents write permission on this repository).
+version: 2.1
+
+executors:
+  python:
+    description: Official CircleCI "next-gen" Python image (cimg/python).
+    parameters:
+      version:
+        description: Python minor version, which follows the patch releases (3.12 -> 3.12.x).
+        type: string
+        default: "3.12"
+    docker:
+      - image: cimg/python:<< parameters.version >>
+    resource_class: medium
+    working_directory: ~/project
+
+commands:
+  system-deps:
+    description: Install libmagic, needed by python-magic (app and webui extras).
+    steps:
+      - run:
+          name: Install Ubuntu dependencies
+          command: |
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y libmagic1
+
+  install:
+    description: Install the project with the given extras, with a cache of the pip downloads.
+    parameters:
+      extras:
+        description: Comma separated extras of pyproject.toml.
+        type: string
+        # What the tests import. analyse (torch, spacy...) is not needed and very big.
+        default: "dev,text,bsky,app,webui"
+    steps:
+      - system-deps
+      - run:
+          name: Record the Python version (cache key)
+          command: python --version > /tmp/python-version
+      - restore_cache:
+          keys:
+            - pip-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-{{ checksum "pyproject.toml" }}
+            - pip-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-
+      - run:
+          name: Install the project with the extras << parameters.extras >>
+          command: |
+            pip install --upgrade pip
+            pip install -e ".[<< parameters.extras >>]"
+      - save_cache:
+          key: pip-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-{{ checksum "pyproject.toml" }}
+          paths:
+            - ~/.cache/pip
+
+jobs:
+  lint:
+    executor: python
+    steps:
+      - checkout
+      - run:
+          name: Install ruff
+          command: pip install --upgrade pip ruff==0.16.9
+      # Only the errors which break the code (syntax, undefined names...) : the
+      # full rule set of ruff reports several hundred style warnings here.
+      - run:
+          name: ruff check
+          command: ruff check --select E9,F63,F7,F82 sphinxcontrib/ tests/
+
+  test:
+    parameters:
+      python-version:
+        type: string
+    executor:
+      name: python
+      version: << parameters.python-version >>
+    steps:
+      - checkout
+      - install
+      # --cov=sphinxcontrib.osint and --random-order come from pyproject.toml.
+      - run:
+          name: pytest (with coverage)
+          command: |
+            pytest --cov-report term --cov-report xml --cov-report html \
+              --junitxml=test-results/pytest/junit.xml -o junit_family=legacy
+      # Feeds the "Tests" tab of the job and the test insights of CircleCI.
+      - store_test_results:
+          path: test-results
+      - store_artifacts:
+          path: test-results
+      - store_artifacts:
+          path: htmlcov
+          destination: coverage-html
+      - run:
+          name: codecov
+          when: always
+          command: |
+            pip install codecov-cli
+            codecovcli upload-process \
+              --flag py<< parameters.python-version >> \
+              --file coverage.xml \
+              --token $CODECOV_TOKEN
+            codecovcli do-upload \
+              --report-type test_results \
+              --file test-results/pytest/junit.xml \
+              --flag py<< parameters.python-version >> \
+              --token $CODECOV_TOKEN
+
+  audit:
+    description: Audit the dependencies. Informative only, it never fails the pipeline.
+    executor: python
+    steps:
+      - checkout
+      - system-deps
+      - run:
+          name: Install the project and pip-audit
+          command: |
+            pip install --upgrade pip
+            pip install ".[text,bsky,app,webui]"
+            pip list --exclude-editable --format freeze | grep -vi '^sphinxcontrib.osint=' >requirements-audit.txt
+            pip install codecov-cli
+            pip install pip-audit@git+https://github.com/bibi21000/pip-audit@format_junit
+      - run:
+          name: pip-audit
+          command: |
+            mkdir -p test-results/audit
+            pip-audit --requirement requirements-audit.txt --skip-editable \
+              --format junit >test-results/audit/pip-audit.junit.xml || true
+      - store_test_results:
+          path: test-results
+      - run:
+          name: codecov
+          when: always
+          command: |
+            codecovcli do-upload \
+              --report-type test_results \
+              --file test-results/audit/pip-audit.junit.xml \
+              --flag audit \
+              --token $CODECOV_TOKEN
+
+  build:
+    executor: python
+    steps:
+      - checkout
+      - run:
+          name: Install the build tools
+          command: pip install --upgrade pip build twine
+      - run:
+          name: Build the wheel and the source distribution
+          command: python -m build --sdist --wheel
+      - run:
+          name: Check the distributions
+          command: |
+            twine check --strict dist/*
+            python - \<<'PY'
+            import glob, zipfile
+            names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+            expected = [
+                "sphinxcontrib/osint/__init__.py",
+                "sphinxcontrib/osint/plugins/text.py",
+                "sphinxcontrib/osint/_templates/searchadv.html",
+                "sphinxcontrib/osint/_static/quest.css",
+                "sphinxcontrib/osint/plugins/webui_exts/rag_url_sources.json",
+            ]
+            missing = [name for name in expected if name not in names]
+            assert not missing, f"missing from the wheel: {missing}"
+            PY
+      - run:
+          name: Install the wheel in a clean environment and import it
+          command: |
+            python -m venv /tmp/clean
+            /tmp/clean/bin/pip install dist/*.whl
+            cd /tmp && /tmp/clean/bin/python -c "import sphinxcontrib.osint"
+      - store_artifacts:
+          path: dist
+
+  check_tag_version:
+    description: Refuse the pipeline when the tag doesn't match the version of pyproject.toml
+    executor: python
+    steps:
+      - checkout
+      - run:
+          name: The tag must match the version of pyproject.toml
+          command: |
+            python - \<<'PY'
+            import os
+            import tomllib
+
+            with open('pyproject.toml', 'rb') as f:
+                version = tomllib.load(f)['project']['version']
+            tag = os.environ['CIRCLE_TAG']
+            if tag.lstrip('v') != version:
+                raise SystemExit(
+                    f'The tag {tag} does not match the version {version} of pyproject.toml : '
+                    'tag the exact version or fix pyproject.toml.')
+            print(f'OK : the tag {tag} matches the version {version} of pyproject.toml')
+            PY
+
+  gh_release:
+    description: Create the GitHub release of the tag (needs the github-release context)
+    executor: python
+    steps:
+      - checkout
+      - run:
+          name: Create the GitHub release
+          command: |
+            API="https://api.github.com/repos/$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME/releases"
+            # "make release" (gh release create) creates the release and the tag
+            if curl -sS -f -o /dev/null -H "Authorization: Bearer $GITHUB_TOKEN" "$API/tags/$CIRCLE_TAG"; then
+              echo "The release $CIRCLE_TAG already exists."
+              exit 0
+            fi
+            curl -sS -f -X POST \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$API" \
+              -d "{\"tag_name\":\"$CIRCLE_TAG\",\"name\":\"sphinxcontrib-osint $CIRCLE_TAG\",\"generate_release_notes\":true}"
+
+workflows:
+  ci:
+    jobs:
+      - lint:
+          filters:
+            tags:
+              ignore: /.*/
+      - test:
+          requires: [lint]
+          filters:
+            tags:
+              ignore: /.*/
+          matrix:
+            parameters:
+              python-version: ["3.11", "3.12", "3.13", "3.14"]
+      - audit:
+          requires: [lint]
+          filters:
+            tags:
+              ignore: /.*/
+      - build:
+          requires: [lint, test]
+          filters:
+            tags:
+              ignore: /.*/
+
+  release:
+    jobs:
+      - lint:
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v?[0-9]+\.[0-9]+\.[0-9]+.*$/
+      - test:
+          requires: [lint]
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v?[0-9]+\.[0-9]+\.[0-9]+.*$/
+          matrix:
+            parameters:
+              python-version: ["3.11", "3.12", "3.13", "3.14"]
+      - build:
+          requires: [lint, test]
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v?[0-9]+\.[0-9]+\.[0-9]+.*$/
+      - check_tag_version:
+          requires: [build]
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v?[0-9]+\.[0-9]+\.[0-9]+.*$/
+      - gh_release:
+          context: github-release
+          requires: [check_tag_version]
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v?[0-9]+\.[0-9]+\.[0-9]+.*$/

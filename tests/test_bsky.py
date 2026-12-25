@@ -17,8 +17,8 @@ sys.path.append(os.path.abspath(".."))
 
 def test_bsky_regexp(caplog):
     caplog.set_level(logging.DEBUG, logger="osint")
+    pytest.importorskip('atproto')
     from sphinxcontrib.osint.plugins import bskylib
-    import private_conf
     handle, post = bskylib.BSkyInterface.post2atp('https://bsky.app/profile/wsj.com/post/3luuxgt5sye2y')
     assert handle == 'wsj.com'
     assert post == '3luuxgt5sye2y'
@@ -34,9 +34,10 @@ def test_bsky_regexp(caplog):
 
 def test_bsky_post(caplog):
     caplog.set_level(logging.DEBUG, logger="osint")
+    pytest.importorskip('atproto')
+    # real credentials and network needed
+    private_conf = pytest.importorskip('private_conf')
     from sphinxcontrib.osint.plugins import bskylib
-    import private_conf
-    import json
     bsk_get = bskylib.OSIntBSkyPost('name', 'label', quest='fake',
         url='https://bsky.app/profile/wsj.com/post/3luuxgt5sye2y')
     resp = bsk_get.get_thread(

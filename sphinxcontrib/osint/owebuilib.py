@@ -286,18 +286,40 @@ class OwebuiAPI:
         )
         return response.json()
 
-    def api_list_files(self, content=True):
+    def _get_paginated(self, url, params=None):
+        """Parcourt un endpoint open-webui paginé (`?page=N`, réponse
+        `{'items': [...], 'total': N}`: `/files/`, `/models/list`,
+        `/knowledge/`...). Sans ça on ne lit que la première page (30 ou 50
+        éléments selon l'endpoint). Accepte aussi une liste simple (anciennes
+        versions). Retourne `{'items': [...], 'total': N}`."""
         self._get_session()
+        items = []
+        total = None
+        page = 1
+        while True:
+            response = self.session.get(
+                url, params=list(params or []) + [('page', page)],
+                timeout=(self.connect_timeout, self.read_timeout)
+            )
+            data = response.json()
+            if isinstance(data, list):   # ancienne API: tout d'un coup
+                return {'items': data, 'total': len(data)}
+            if not isinstance(data, dict) or 'items' not in data:
+                raise RuntimeError(
+                    f'Unexpected response from {url} (status {response.status_code}): {data!r}')
+            page_items = data['items']
+            items.extend(page_items)
+            total = data.get('total', len(items))
+            page += 1
+            # page vide, ou tout reçu: fin (jamais de boucle infinie)
+            if not page_items or len(items) >= total:
+                break
+        return {'items': items, 'total': total}
 
-        url = f'{self.url_base}/api/v1/files/'
-        params = [('content', content)]
-
-        response = self.session.get(
-            url,
-            params=params,
-            timeout=(self.connect_timeout, self.read_timeout)
-        )
-        return response.json()
+    def api_list_files(self, content=True):
+        """All the files of the instance (`GET /api/v1/files/` returns 50
+        per page): `{'items': [...], 'total': N}`."""
+        return self._get_paginated(f'{self.url_base}/api/v1/files/', [('content', content)])
 
     def api_delete_files(self):
         self._get_session()
@@ -419,7 +441,7 @@ class OwebuiAPI:
 
                         if status == 'completed':
                             return True, data
-                        elif status == 'failed':
+                        elif status in ('failed', 'not_found'):
                             return False, data
 
         raise Exception("Stream ended unexpectedly")
@@ -662,10 +684,14 @@ class OwebuiAPI:
         )
         data = response.json()
         # Some Open WebUI versions/endpoints return a plain list, others a
-        # paginated payload like {'items': [...], 'total': N}. Normalize
-        # both to a plain list here so callers don't have to care.
+        # paginated payload like {'items': [...], 'total': N} (30 per page
+        # on recent versions). Normalize both to a plain list here so
+        # callers don't have to care.
         if isinstance(data, dict) and 'items' in data:
-            data = data['items']
+            if len(data['items']) < data.get('total', 0):
+                data = self._get_paginated(url)['items']   # il y a d'autres pages
+            else:
+                data = data['items']
         if not isinstance(data, list):
             # The API can return an error payload (e.g. a plain string like
             # "Unauthorized", or a dict with a "detail" key) instead of the
@@ -692,17 +718,13 @@ class OwebuiAPI:
         self._get_session()
 
         url = f'{self.url_base}/api/v1/models/list'
-        response = self.session.get(
-            url,
-            timeout=(self.connect_timeout, self.read_timeout)
-        )
-        mdls = response.json()
+        mdls = self._get_paginated(url)   # 30 modèles par page
         if knowledgeid is None:
             return mdls
         ret = {'items': [], 'total': 0}
         for mdl in mdls['items']:
-            if 'knowledge' in mdl['meta']:
-                for kld in mdl['meta']['knowledge']:
+            if 'knowledge' in (mdl.get('meta') or {}):
+                for kld in mdl['meta']['knowledge'] or []:
                     if kld["id"] == knowledgeid:
                         ret['items'].append(mdl)
                         break
@@ -842,7 +864,9 @@ class OwebuiAPI:
         return self.api_delete_files()
 
     def clean_orphans(self, progress_cb=None, total_cb=None):
-        """Delete every file not attached to any knowledge base.
+        """Delete every file of the API key's owner that is not attached to
+        any knowledge base (uploaded but never attached, or whose processing
+        failed; see `is_orphan`). Other users' files are never touched.
 
         Returns the files that could *not* be deleted (empty on full
         success), computed locally instead of re-querying the server a
@@ -859,7 +883,7 @@ class OwebuiAPI:
         lets a caller size a progress bar without having to issue its
         own separate listing call first.
         """
-        orphans = self.list_files(orphans=True)['items']
+        orphans = self.list_files(orphans=True, content=False)['items']
         if total_cb is not None:
             total_cb(len(orphans))
         remaining = []
@@ -954,14 +978,66 @@ class OwebuiAPI:
 
         return {'items': remaining, 'total': len(remaining)}
 
+    def api_whoami(self):
+        """Id of the user the API key belongs to: `{'id': ...}`.
+
+        `GET /api/v1/auths/` is not usable (it requires a human session and
+        answers 403 to an API key). `GET /api/v1/users/user/status` returns
+        the caller's user record, but only when the admin enabled user
+        statuses; otherwise we upload a tiny file without processing it,
+        read `user_id` from the answer and delete it again. The result is
+        cached."""
+        if getattr(self, '_whoami', None):
+            return self._whoami
+        self._get_session()
+        timeout = (self.connect_timeout, self.read_timeout)
+        owner = None
+        try:
+            response = self.session.get(f'{self.url_base}/api/v1/users/user/status', timeout=timeout)
+            data = response.json()
+            if response.status_code == 200 and isinstance(data, dict):
+                owner = data.get('id')
+        except ValueError:
+            pass
+        if not owner:
+            response = self.session.post(
+                f'{self.url_base}/api/v1/files/',
+                params={'process': 'false'},
+                files={'file': ('osint_whoami.txt', b'whoami', 'text/plain')},
+                timeout=timeout)
+            data = response.json()
+            if not isinstance(data, dict) or not data.get('user_id'):
+                raise RuntimeError(
+                    f'Cannot identify the API key owner (status {response.status_code}): {data!r}')
+            owner = data['user_id']
+            if data.get('id'):
+                self.session.delete(f"{self.url_base}/api/v1/files/{data['id']}", timeout=timeout)
+        self._whoami = {'id': owner}
+        return self._whoami
+
+    @staticmethod
+    def is_orphan(f):
+        """True if file `f` is not attached to any knowledge base.
+
+        open-webui records `meta.collection_name` once a file is processed:
+        the knowledge id when attached to one, `file-<file id>` (its own
+        private collection) when it was only uploaded. A file whose
+        processing failed or never ran has none."""
+        collection = (f.get('meta') or {}).get('collection_name')
+        return not collection or str(collection).startswith('file-')
+
     def list_files(self, knowledgeid=None, orphans=False, content=True):
         if orphans is True:
             rep = self.api_list_files(content=content)
-            ret = [f for f in rep['items'] if 'collection_name' not in (f.get('meta') or {})]
+            # An admin key lists EVERY user's files (open-webui bypasses
+            # access control for admins by default): restrict to the files
+            # of the key's owner, so that cleaning never touches somebody
+            # else's chat attachments or uploads.
+            owner = self.api_whoami()['id']
+            ret = [f for f in rep['items'] if f.get('user_id') == owner and self.is_orphan(f)]
             return {'items': ret, 'total': len(ret)}
         if knowledgeid is None:
-            rep = self.api_list_files(content=content)
-            return {'items': rep, 'total': len(rep)}
+            return self.api_list_files(content=content)
         return self.api_know_list_files(knowledgeid, content=content)
 
     def search_files(self, pattern, knowledgeid=None, content=False, limit=0, skip=0):
@@ -983,7 +1059,14 @@ class OwebuiAPI:
                 params=params,
                 timeout=(self.connect_timeout, self.read_timeout)
             )
+            if response.status_code == 404:
+                # open-webui répond 404 « No files found » quand rien ne
+                # correspond (même pour une page au-delà de la dernière)
+                break
             rep = response.json()
+            if not isinstance(rep, list):
+                raise RuntimeError(
+                    f'Unexpected response from {url} (status {response.status_code}): {rep!r}')
             ret += rep
             if single_page or len(rep) < page_size:
                 break
@@ -995,7 +1078,22 @@ class OwebuiAPI:
 
     def create_model(self, name: str, description: str, knowledgeid: str,
             prompt: str, base_model: str, num_ctx: int = 16000,
-            max_tokens: int = 900, repeat_penalty: float = 1.15) -> dict:
+            max_tokens: int = 900, repeat_penalty: float = 1.15,
+            function_calling: str = 'legacy', public: bool = True) -> dict:
+        """Create a model grounded on the knowledge base `knowledgeid`.
+
+        `function_calling`: open-webui (>= 0.13) only injects a model's
+        attached knowledge into the prompt (RAG) in 'legacy' mode; in the
+        default 'native' mode the knowledge is only reachable through
+        builtin tools, which exist neither for API calls nor for models
+        without tool support. Pass None to leave the server default.
+
+        `public`: since access_control was replaced by access_grants, a
+        model created without grants is private to the key's owner. When
+        True, every user may use it (read-only grant to everyone) - only
+        honoured if the owner is an admin or allowed to share models
+        publicly, otherwise open-webui silently drops the grant.
+        """
         payload = {
             "id": name,
             "name": name,
@@ -1016,6 +1114,11 @@ class OwebuiAPI:
                 "repeat_penalty": repeat_penalty,
             },
         }
+        if function_calling:
+            payload["params"]["function_calling"] = function_calling
+        if public:
+            payload["access_grants"] = [
+                {"principal_type": "user", "principal_id": "*", "permission": "read"}]
         return self.api_model_create(payload)
 
     def status(self) -> dict:

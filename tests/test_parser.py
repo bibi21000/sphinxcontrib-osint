@@ -10,7 +10,7 @@ import logging
 
 import pytest
 
-from textparser import Token
+Token = pytest.importorskip('textparser').Token
 
 from sphinxcontrib import osint
 from sphinxcontrib.osint.plugins.storyparser import StoryParser

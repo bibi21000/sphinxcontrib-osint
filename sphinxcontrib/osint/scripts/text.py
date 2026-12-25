@@ -69,10 +69,12 @@ def store(common, delete, html, sleep_translate, textfile):
           "categories": None,
           "tags": None,
         }
+        if Text.markdown_enabled(app) and textfile.lower().endswith(('.md', '.markdown')):
+            result['format'] = 'markdown'
 
     else:
 
-        result = Text.traf_extract(text)
+        result = Text.traf_extract(text, markdown=Text.markdown_enabled(app))
 
     Text.update_text(app, result, textfile, sleep_translate=sleep_translate)
     Text.update_title(app, result, textfile, sleep_translate=sleep_translate)

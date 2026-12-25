@@ -15,6 +15,7 @@ from pathlib import Path
 import json
 import re
 import html
+import logging
 from flask import Flask, render_template, request, send_from_directory, abort
 from flask_babel import Babel, gettext as _
 from flask_caching import Cache
@@ -30,6 +31,8 @@ from .osintlib import OSIntQuest, OSIntOrg, OSIntIdent, OSIntEvent, OSIntSource,
 from .xapianlib import XapianIndexer
 from .plugins import collect_plugins
 from .flask_chat_routes import chat_bp
+
+logger = logging.getLogger(__name__)
 
 osint_plugins = collect_plugins()
 
@@ -219,20 +222,19 @@ def allowed_file(filename):
     return True
 
 @cache.memoize(timeout=600)
-def get_available_cats():
+def _cached_available_cats():
     """Catégories disponibles pour les filtres de recherche, dérivées des
     termes Xapian plutôt que d'un parcours de toute la quête en mémoire.
     Mis en cache indépendamment de la requête de recherche (contrairement
     au cache posé sur la route elle-même): ça ne change qu'au réindexage,
-    pas d'une recherche à l'autre."""
+    pas d'une recherche à l'autre. Une exception n'est jamais mise en cache."""
     return indexer.get_facet_terms(indexer.PREFIX_CATS)
 
 @cache.memoize(timeout=600)
-def get_available_countries():
+def _cached_available_countries():
     """Pays disponibles pour les filtres de recherche: les codes viennent
     des termes Xapian (source de vérité de ce qui est réellement
-    filtrable), le libellé affiché est résolu depuis la quête. Mis en
-    cache comme get_available_cats()."""
+    filtrable), le libellé affiché est résolu depuis la quête."""
     result = []
     for code in indexer.get_facet_terms(indexer.PREFIX_COUNTRY):
         key = OSIntCountry.prefix + '.' + code
@@ -242,6 +244,25 @@ def get_available_countries():
             label = code
         result.append((code, label))
     return result
+
+def _facets_or_empty(fn, what):
+    """Les listes de filtres ne doivent pas faire tomber la page de
+    recherche quand l'index est illisible (corruption, ex. « DatabaseError:
+    EOF reading block N », réindexation en cours...): on journalise et on
+    affiche la page sans ces filtres. Rien n'est mis en cache dans ce cas
+    (le résultat vide n'est pas mémorisé), donc les filtres reviennent dès
+    que l'index est réparé (`index repair`)."""
+    try:
+        return fn()
+    except Exception:
+        logger.exception("Cannot read the %s facets from the index (run `index check`)", what)
+        return []
+
+def get_available_cats():
+    return _facets_or_empty(_cached_available_cats, 'categories')
+
+def get_available_countries():
+    return _facets_or_empty(_cached_available_countries, 'countries')
 
 _writing_prepared = False
 

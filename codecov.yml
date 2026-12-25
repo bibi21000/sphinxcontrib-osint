@@ -1,0 +1,27 @@
+# https://docs.codecov.com/docs/codecov-yaml
+coverage:
+  precision: 2
+  round: down
+  status:
+    project:
+      default:
+        target: auto        # compare with the base commit
+        threshold: 1%       # tolerated drop
+    patch:
+      default:
+        informational: true # coverage of the changed lines : shown, never blocking
+
+ignore:
+  - "tests/**"
+  - "docs/**"
+  - "example/**"
+  - "sphinxcontrib/osint/plugins/webui_exts/code/**"
+
+comment:
+  layout: "diff, flags, files"
+  require_changes: true
+
+# One upload per Python version of the CI
+flag_management:
+  default_rules:
+    carryforward: true

@@ -466,20 +466,20 @@ class OSIntBase():
         lonely_events = [event for event in data_events if self.quest.events[event].orgs == [] or \
             self.quest.events[event].orgs[0] not in orgs]
         log.debug('all_idents %s', data_idents)
-        all_orgs = list(set(data_orgs + orgs))
+        all_orgs = list(dict.fromkeys(data_orgs + orgs))
         # ~ print(orgs)
-        all_idents = list(set(data_idents))
+        all_idents = list(dict.fromkeys(data_idents))
         # ~ print(all_idents)
-        all_events = list(set(data_events))
+        all_events = list(dict.fromkeys(data_events))
         # ~ print(events)
-        lonely_events = list(set(lonely_events))
+        lonely_events = list(dict.fromkeys(lonely_events))
         # ~ print(lonely_events)
-        lonely_idents = list(set(lonely_idents))
+        lonely_idents = list(dict.fromkeys(lonely_idents))
         # ~ print(lonely_idents)
-        all_links = list(set(data_links))
-        all_quotes = list(set(data_quotes))
-        all_relations = list(set(data_relations))
-        all_sources = list(set(data_sources))
+        all_links = list(dict.fromkeys(data_links))
+        all_quotes = list(dict.fromkeys(data_quotes))
+        all_relations = list(dict.fromkeys(data_relations))
+        all_sources = list(dict.fromkeys(data_sources))
         # ~ print(links)
         return data_countries, data_cities, all_orgs, all_idents, lonely_idents, all_relations, all_events, lonely_events, all_links, all_quotes, all_sources
 
@@ -520,7 +520,7 @@ class OSIntBase():
         events, quotes_events = self.quest.get_events_quotes(events, cats=cats, orgs=orgs, begin=begin, end=end, countries=countries, borders=borders, exclude_cats=exclude_cats)
         log.debug('quotes_events %s' % quotes_events)
 
-        all_idents = list(set(rel_idents + link_idents))
+        all_idents = list(dict.fromkeys(rel_idents + link_idents))
 
         filtered_sources = self.quest.get_sources(cats=cats, orgs=orgs, countries=countries, borders=borders,
             filtered_orgs=filtered_orgs, filtered_idents=all_idents, filtered_relations=relations,
@@ -890,7 +890,9 @@ class OSIntQuest(OSIntBase):
         :rtype: list of str
         """
         if orgs is not None and len(orgs) != 0:
-            ret_orgs = orgs
+            # Accept names with or without the prefix, like _filter_orgs
+            ret_orgs = [org if org.startswith(f"{OSIntOrg.prefix}.") else f"{OSIntOrg.prefix}.{org}"
+                for org in orgs]
         else:
             ret_orgs = list(self.orgs.keys())
         log.debug(f"get_orgs {orgs} : {ret_orgs}")
@@ -2667,8 +2669,10 @@ class OSIntSource(OSIntItem):
         self._linked_events = None
         self._linked_links = None
         # ~ print('uuuuuuuuuurl', self.url)
-        for plg in osint_plugins['source'] + osint_plugins['directive']:
-            plg.init_source(self.quest.sphinx_env, self)
+        # Plugins need sphinx : a quest can also be used on its own
+        if osint_plugins is not None and self.quest.sphinx_env is not None:
+            for plg in osint_plugins.get('source', []) + osint_plugins.get('directive', []):
+                plg.init_source(self.quest.sphinx_env, self)
         # ~ if self.auto_download and self.url is not None:
             # ~ self.pdf(os.path.join(self.quest.sphinx_env.srcdir, self.quest.cache_file(self.name)), self.url)
 
@@ -2910,7 +2914,7 @@ class OSIntGraph(OSIntRelated):
                 ret += self.quest.idents[i].graph(html_links=html_links)
         ret += '\n'
         if self.types is None or 'idents' in self.types:
-            relations = list(set(relations))
+            relations = list(dict.fromkeys(relations))
             for r in relations:
                 ret += self.quest.relations[r].graph(html_links=html_links)
         ret += '\n'

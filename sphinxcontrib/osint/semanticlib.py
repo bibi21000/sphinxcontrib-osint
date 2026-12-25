@@ -505,6 +505,15 @@ def rrf_fuse(rankings, weights=None, k=60):
     return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
 
 
+def doc_text(doc, slot_title, slot_desc, slot_content):
+    """Texte embeddé d'un document Xapian: titre + description + contenu."""
+    def val(slot):
+        v = doc.get_value(slot)
+        return v.decode('utf-8') if v else ''
+    parts = [val(slot_title), val(slot_desc), val(slot_content)]
+    return ' '.join(p for p in parts if p)
+
+
 # --------------------------------------------------------------------------
 # Index sémantique
 # --------------------------------------------------------------------------
@@ -549,11 +558,7 @@ class SemanticIndex:
 
     # ---- indexation ------------------------------------------------------
     def _text_for(self, doc, slot_title, slot_desc, slot_content):
-        def val(slot):
-            v = doc.get_value(slot)
-            return v.decode('utf-8') if v else ''
-        parts = [val(slot_title), val(slot_desc), val(slot_content)]
-        return ' '.join(p for p in parts if p)
+        return doc_text(doc, slot_title, slot_desc, slot_content)
 
     def _emb_hash(self, text):
         h = hashlib.blake2b(digest_size=16)
@@ -605,28 +610,40 @@ class SemanticIndex:
 
         total = db.get_doccount()
         seen = 0
-        for posting in db.postlist(''):
-            docid = posting.docid
-            doc = db.get_document(docid)
-            seen += 1
-            text = self._text_for(doc, slot_title, slot_desc, slot_content)
-            emb_hash = self._emb_hash(text)
-            stored = doc.get_value(SLOT_EMBHASH)
-            if stored and stored.decode('utf-8') == emb_hash:
-                continue
-            chunks = chunk_text(text, self.max_chars, overlap=150,
-                                max_chunks=self.max_chunks)
-            pending.append((docid, doc, chunks, emb_hash))
-            if len(pending) >= self.group_size:
-                flush()
-                progress_callback(f"  embeddings: {done} updated ({seen}/{total} scanned)")
-        flush()
-
-        if done:
-            if dim:
-                db.set_metadata(META_DIM, str(dim))
-            db.set_metadata(META_MODEL, self.embedder.name)
-            db.set_metadata(META_GENERATION, uuid.uuid4().hex)
+        completed = False
+        try:
+            for posting in db.postlist(''):
+                docid = posting.docid
+                doc = db.get_document(docid)
+                seen += 1
+                text = self._text_for(doc, slot_title, slot_desc, slot_content)
+                emb_hash = self._emb_hash(text)
+                stored = doc.get_value(SLOT_EMBHASH)
+                if stored and stored.decode('utf-8') == emb_hash:
+                    continue
+                chunks = chunk_text(text, self.max_chars, overlap=150,
+                                    max_chunks=self.max_chunks)
+                pending.append((docid, doc, chunks, emb_hash))
+                if len(pending) >= self.group_size:
+                    flush()
+                    progress_callback(f"  embeddings: {done} updated ({seen}/{total} scanned)")
+            flush()
+            completed = True
+        finally:
+            if done:
+                # Passe complète: le modèle et la dimension sont enregistrés.
+                # Passe interrompue (serveur tombé...): les lots déjà écrits
+                # sont conservés (le prochain passage reprend où on s'est
+                # arrêté, vu l'empreinte par document) mais on ne déclare pas
+                # le nouveau modèle, pour que l'index ne passe pas pour
+                # « vectorisé avec ce modèle » alors qu'il en mélange deux.
+                # La génération change dans tous les cas (rechargement de la
+                # matrice en mémoire côté web).
+                if completed:
+                    if dim:
+                        db.set_metadata(META_DIM, str(dim))
+                    db.set_metadata(META_MODEL, self.embedder.name)
+                db.set_metadata(META_GENERATION, uuid.uuid4().hex)
         return done
 
     # ---- recherche ---------------------------------------------------------
@@ -777,3 +794,259 @@ class SemanticIndex:
                 if len(best) >= k:
                     break
         return list(best.items())
+
+
+# --------------------------------------------------------------------------
+# Contrôle / réparation / purge des vecteurs (commandes `check`, `repair`,
+# `compact`, `embed`, `stats` du script index)
+# --------------------------------------------------------------------------
+#: Écart toléré sur la norme d'un vecteur stocké (ils sont normalisés puis
+#: arrondis en float16).
+NORM_TOLERANCE = 0.05
+
+
+def _meta_value(db, key):
+    v = db.get_metadata(key)
+    return v.decode('utf-8') if isinstance(v, bytes) else (v or '')
+
+
+class EmbeddingScan:
+    """Contrôle, document par document, les vecteurs d'embedding d'un index.
+
+    Les documents sont fournis un à un par `feed(docid, doc)`: on peut ainsi
+    brancher ce contrôle sur une lecture déjà en cours (cf.
+    XapianIndexer._scan_database, qui lit tous les documents une seule fois
+    pour le diagnostic lexical ET celui des vecteurs).
+
+    Classement de chaque document:
+      * ok          : vecteurs cohérents et à jour;
+      * missing     : du texte mais ni vecteurs ni empreinte (jamais embeddé);
+      * stale       : l'empreinte ne correspond plus au texte, au modèle ou au
+                      découpage configurés (nécessite `semantic`) — à ré-embedder;
+      * invalid     : vecteurs inutilisables (taille incohérente avec la
+                      dimension, NaN/inf, norme anormale, trop de chunks, nombre
+                      de chunks différent de celui attendu, vecteurs sans
+                      empreinte...) — à effacer puis ré-embedder.
+    `missing` et `stale` ne sont pas des dégâts, juste du travail à faire
+    (`embed` / `build`); `invalid` et les anomalies de métadonnées sont des
+    dégâts (cf. `report()['damaged']`).
+
+    Sans `semantic` (aucun embedder configuré) seul le contrôle structurel
+    est possible: ni `stale`, ni vérification du nombre de chunks.
+    """
+
+    def __init__(self, db, slots, semantic=None):
+        self.slots = slots
+        self.semantic = semantic
+        self.expected_model = semantic.embedder.name if semantic is not None else None
+        self.max_chunks = semantic.max_chunks if semantic is not None else 12
+        self.model = _meta_value(db, META_MODEL)
+        raw_dim = _meta_value(db, META_DIM)
+        try:
+            self.dim = int(raw_dim) if raw_dim else 0
+        except ValueError:
+            self.dim = -1
+        self.generation = _meta_value(db, META_GENERATION)
+        self.docs = 0
+        self.no_text = 0
+        self.blob_docs = 0       # documents avec un blob non vide (valide ou non)
+        self.ok_docs = 0         # documents avec des vecteurs structurellement sains (à jour ou non)
+        self.vectors = 0
+        self.vector_bytes = 0
+        self.missing = []
+        self.stale = []
+        self.invalid = {}        # docid -> raison
+
+    # -- un document --------------------------------------------------------
+    def _check_blob(self, blob):
+        """(nombre de vecteurs, raison) — raison est None si le blob est sain."""
+        if self.dim <= 0:
+            return 0, "vectors present but the embed_dim metadata is missing or invalid"
+        step = 2 * self.dim   # float16
+        if len(blob) % step:
+            return 0, f"blob of {len(blob)} bytes is not a multiple of dimension {self.dim}"
+        rows = len(blob) // step
+        if rows > self.max_chunks:
+            return rows, f"{rows} vectors for one document (max {self.max_chunks} chunks)"
+        arr = np.frombuffer(blob, dtype=np.float16).reshape(rows, self.dim).astype(np.float32)
+        if not np.isfinite(arr).all():
+            return rows, "NaN or infinite values in vectors"
+        norms = np.linalg.norm(arr, axis=1)
+        if (np.abs(norms - 1.0) > NORM_TOLERANCE).any():
+            return rows, "vectors are not normalised (zero or wrong norm)"
+        return rows, None
+
+    def feed(self, docid, doc):
+        self.docs += 1
+        slot_title, slot_desc, slot_content = self.slots
+        text = doc_text(doc, slot_title, slot_desc, slot_content)
+        blob = doc.get_value(SLOT_EMBED)
+        stored = doc.get_value(SLOT_EMBHASH)
+        stored = stored.decode('utf-8', 'replace') if stored else ''
+        if not text:
+            self.no_text += 1
+
+        rows = 0
+        if blob:
+            self.blob_docs += 1
+            rows, reason = self._check_blob(blob)
+            if reason is None and not stored:
+                reason = "vectors without embedding hash"
+            if reason is not None:
+                self.invalid[docid] = reason
+                return
+            self.ok_docs += 1
+            self.vectors += rows
+            self.vector_bytes += len(blob)
+
+        if not text and not rows:
+            return   # rien à embedder: une empreinte absente ou périmée est sans conséquence
+
+        if not stored:
+            self.missing.append(docid)
+            return
+
+        if self.semantic is not None:
+            if stored != self.semantic._emb_hash(text):
+                self.stale.append(docid)
+                return
+            expected = len(chunk_text(text, self.semantic.max_chars, overlap=150,
+                                      max_chunks=self.semantic.max_chunks))
+            if rows != expected:
+                self.invalid[docid] = f"{rows} vector(s) stored, {expected} expected"
+                return
+        elif text and not rows:
+            self.invalid[docid] = "embedding hash present but no vectors for a non-empty text"
+            return
+
+    # -- bilan --------------------------------------------------------------
+    def report(self):
+        problems = []
+        reasons = {}
+        for reason in self.invalid.values():
+            reasons[reason] = reasons.get(reason, 0) + 1
+        for reason, n in sorted(reasons.items(), key=lambda kv: -kv[1]):
+            problems.append(f"{n} document(s): {reason}")
+        if self.dim < 0:
+            problems.append("embed_dim metadata is not a number")
+        if self.blob_docs:
+            if not self.model:
+                problems.append("vectors present but the embed_model metadata is missing")
+            if not self.generation:
+                problems.append("vectors present but the embed_generation metadata is missing")
+        notes = []
+        if self.expected_model and self.model and self.model != self.expected_model:
+            notes.append(f"index vectorised with {self.model}, configured model is "
+                         f"{self.expected_model}: every vector must be recomputed")
+        if self.missing:
+            notes.append(f"{len(self.missing)} document(s) never embedded")
+        if self.stale:
+            notes.append(f"{len(self.stale)} document(s) with outdated embeddings "
+                         "(text, model or chunking changed)")
+        return {
+            'enabled': self.semantic is not None,
+            'model': self.model, 'expected_model': self.expected_model,
+            'dim': self.dim, 'generation': self.generation,
+            'docs': self.docs, 'no_text': self.no_text,
+            'with_vectors': self.ok_docs, 'vectors': self.vectors,
+            'vector_bytes': self.vector_bytes,
+            'missing': list(self.missing), 'stale': list(self.stale),
+            'invalid': dict(self.invalid),
+            'problems': problems, 'notes': notes,
+            'damaged': bool(problems),
+            # documents à (re)calculer par `embed` / `build`
+            'todo': len(self.missing) + len(self.stale) + len(self.invalid),
+        }
+
+
+def scan_embeddings(db, slots, semantic=None, progress_callback=print):
+    """Contrôle les vecteurs de tous les documents de `db` (lecture seule).
+    `slots` = (slot_titre, slot_description, slot_contenu). Retourne le dict
+    de EmbeddingScan.report()."""
+    scan = EmbeddingScan(db, slots, semantic)
+    total = db.get_doccount()
+    for i, posting in enumerate(db.postlist(''), 1):
+        try:
+            scan.feed(posting.docid, db.get_document(posting.docid))
+        except Exception as e:
+            scan.invalid[posting.docid] = f"unreadable ({type(e).__name__})"
+        if i % 5000 == 0:
+            progress_callback(f"  scanned {i}/{total} documents (embeddings)")
+    return scan.report()
+
+
+def probe_embedder(embedder, stored_dim=0):
+    """Demande un embedding de test au serveur: répond-il, et avec la
+    dimension des vecteurs de l'index? Retourne (ok, message). Une dimension
+    différente rend les vecteurs stockés inutilisables avec ce modèle
+    (-> `repair --drop-embeddings --embed`)."""
+    try:
+        vec = embedder.embed(['test'], kind='doc')
+    except Exception as e:
+        return False, f"embedding server probe failed: {type(e).__name__}: {str(e)[:160]}"
+    got = int(vec.shape[1]) if getattr(vec, 'ndim', 0) == 2 and len(vec) else 0
+    if stored_dim > 0 and got and got != stored_dim:
+        return False, (f"the embedder returns {got}-dimensional vectors but the index "
+                       f"stores {stored_dim}-dimensional ones")
+    return True, f"embedding server answers (dimension {got})"
+
+
+def fix_embeddings(db, report, drop_all=False, progress_callback=print):
+    """Répare/purge les vecteurs de `db` (WritableDatabase) d'après `report`
+    (cf. scan_embeddings): efface les vecteurs invalides — les documents
+    concernés seront recalculés par `embed`/`build` — et remet les
+    métadonnées d'aplomb. `drop_all`: efface TOUS les vecteurs (changement de
+    dimension...). Les documents disparus entre-temps (récupération) sont
+    ignorés. Retourne le nombre de documents dont les vecteurs ont été effacés."""
+    if drop_all:
+        docids = [p.docid for p in db.postlist('')]
+    else:
+        docids = list(report['invalid'])
+    cleared = 0
+    for docid in docids:
+        try:
+            doc = db.get_document(docid)
+        except Exception:
+            continue
+        if not (doc.get_value(SLOT_EMBED) or doc.get_value(SLOT_EMBHASH)):
+            continue
+        for slot in (SLOT_EMBED, SLOT_EMBHASH):
+            if doc.get_value(slot):   # remove_value() lève si le slot est absent
+                doc.remove_value(slot)
+        db.replace_document(docid, doc)
+        cleared += 1
+        if cleared % 500 == 0:
+            db.commit()
+            progress_callback(f"  embeddings cleared on {cleared} documents")
+    # plus aucun vecteur valide: modèle/dimension n'ont plus de sens
+    if drop_all or not report.get('with_vectors'):
+        db.set_metadata(META_MODEL, '')
+        db.set_metadata(META_DIM, '')
+        changed = True
+    else:
+        changed = cleared > 0
+        if not report.get('generation'):
+            changed = True
+    if changed:
+        db.set_metadata(META_GENERATION, uuid.uuid4().hex)
+    db.commit()
+    return cleared
+
+
+def embeddings_summary(db):
+    """Résumé rapide (métadonnées + volume des vecteurs) pour `stats`."""
+    dim = _meta_value(db, META_DIM)
+    try:
+        dim_n = int(dim) if dim else 0
+    except ValueError:
+        dim_n = 0
+    docs = db.get_value_freq(SLOT_EMBED)
+    size = 0
+    for item in db.valuestream(SLOT_EMBED):
+        size += len(item.value)
+    return {
+        'model': _meta_value(db, META_MODEL), 'dim': dim_n,
+        'generation': _meta_value(db, META_GENERATION),
+        'docs': docs, 'bytes': size,
+        'vectors': size // (2 * dim_n) if dim_n > 0 else 0,
+    }
