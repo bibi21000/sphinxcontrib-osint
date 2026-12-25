@@ -1,6 +1,7 @@
 """
 Doublures des bibliothèques du plugin analyse (nltk, spaCy, TextBlob,
-langdetect, iso639) : ni réseau, ni modèle, ni corpus à télécharger.
+langdetect, iso639, wordcloud, matplotlib) : ni réseau, ni modèle, ni corpus
+à télécharger, et aucune de ces dépendances n'a besoin d'être installée.
 """
 from __future__ import annotations
 
@@ -41,11 +42,30 @@ def fake_nltk(chunks=(), pos_tag=None):
     )
 
 
+class FakeWordCloud:
+    def __init__(self, **kwargs):
+        pass
+
+    def generate_from_frequencies(self, frequencies):
+        return self
+
+
+def fake_pyplot():
+    def savefig(path, **kwargs):
+        with open(path, 'wb') as handle:
+            handle.write(b'\x89PNG\r\n\x1a\n')
+
+    return SimpleNamespace(imshow=lambda *args, **kwargs: None,
+        axis=lambda *args: None, savefig=savefig)
+
+
 def modules(lang='en', stopwords=('the', 'and'), polarity=0.5, compound=0.8):
     """Les attributs _imp_* à poser sur les classes d'engines."""
     vader = SimpleNamespace(polarity_scores=lambda text: {
         'pos': 0.6666, 'neu': 0.3, 'neg': 0.0334, 'compound': compound})
     return {
+        '_imp_wordcloud': SimpleNamespace(WordCloud=FakeWordCloud),
+        '_imp_matplotlib_pyplot': fake_pyplot(),
         '_imp_langdetect': SimpleNamespace(detect=lambda text: lang),
         '_imp_iso639': SimpleNamespace(Language=SimpleNamespace(
             from_part1=lambda code: SimpleNamespace(name='English'))),
