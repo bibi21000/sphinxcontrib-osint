@@ -137,7 +137,7 @@ class Carto(PluginDirective):
                     label = osint_name
                 domain.add_carto(osint_name, label, carto, options)
                 if env.config.osint_emit_related_warnings:
-                    logger.warning(__("TIMELINE entry found: %s"), carto["osint_name"],
+                    logger.warning(__("CARTO entry found: %s"), carto["osint_name"],
                                    location=carto)
         domain.process_doc_carto = process_doc_carto
 
@@ -153,6 +153,10 @@ class Carto(PluginDirective):
                     continue
 
                 carto_name = node["osint_name"]
+                if f'{OSIntCarto.prefix}.{carto_name}' not in domain.quest.cartos:
+                    # l'ajout a échoué : déjà signalé par add_carto
+                    node.replace_self([])
+                    continue
 
                 target_id = f'{OSIntCarto.prefix}--{make_id(processor.env, processor.document, "", carto_name)}'
                 # ~ target_node = nodes.target('', '', ids=[target_id])
@@ -262,7 +266,7 @@ class Carto(PluginDirective):
                 ret_countries = []
                 for carto in ret_cats:
                     for country in countries:
-                        if country == quest.cartos[carto].country:
+                        if country in quest.cartos[carto].countries:
                             ret_countries.append(carto)
                             break
 
@@ -417,8 +421,8 @@ class OSIntCarto(OSIntRelated):
             for item in self.data_coordinates.split(','):
                 item = item.strip()
                 ds = item.split(':')
-                if len(ds) < 3:
-                    pass
+                if len(ds) < 3 or len(ds) > 5:
+                    logger.warning(__("Invalid coordinates in %s : %s"), self.name, item)
                 else:
                     if len(ds) == 3:
                         code = ds[0].strip().upper()
@@ -447,6 +451,9 @@ class OSIntCarto(OSIntRelated):
             for item in self.data_countries.split(','):
                 item = item.strip()
                 ds = item.split(':')
+                if len(ds) > 3:
+                    logger.warning(__("Invalid country in %s : %s"), self.name, item)
+                    continue
                 if len(ds) == 1:
                     code = ds[0].strip().upper()
                     value = float(self.marker_min_size)
@@ -466,7 +473,11 @@ class OSIntCarto(OSIntRelated):
                 country_data[code] = {'value': value, 'color':color}
 
         # ~ filename = f'{self.prefix}_{hash(self.name)}_{self.width}x{self.height}.jpg'
-        filename = f'{self.prefix}_{self._imp_hashlib.md5(str(country_data).encode()).hexdigest()}_{self.width}x{self.height}.jpg'
+        # tout ce qui change le rendu doit changer le nom du fichier
+        key = (country_data, self.region, self.projection, self.marker,
+            self.marker_min_size, self.marker_max_size, self.dpi)
+        filename = f'{self.prefix}_{self._imp_hashlib.md5(str(key).encode()).hexdigest()}_{self.width}x{self.height}.jpg'
+        os.makedirs(output_dir, exist_ok=True)
         filepath = os.path.join(output_dir, filename)
 
         if os.path.isfile(filepath):
@@ -478,7 +489,11 @@ class OSIntCarto(OSIntRelated):
         coordinates = {}
         values = []
 
-        geolocatorf = os.path.join(self.quest.sphinx_env.config.osint_carto_cache, 'geolocator.json')
+        # comme Carto.init : relatif au dossier source, pas au dossier courant
+        cached = os.path.join(self.quest.sphinx_env.srcdir,
+            self.quest.sphinx_env.config.osint_carto_cache)
+        os.makedirs(cached, exist_ok=True)
+        geolocatorf = os.path.join(cached, 'geolocator.json')
         if os.path.isfile(geolocatorf):
             with open(geolocatorf, 'r') as f:
                 geocache = self._imp_json.loads(f.read())

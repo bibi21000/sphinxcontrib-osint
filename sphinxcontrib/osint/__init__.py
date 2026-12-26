@@ -3238,7 +3238,7 @@ class OSIntProcessor:
                         node += data
                 except Exception:
                     logger.warning(__("Error when calling process_%s"), plg.name,
-                               location=node, exc_info=True)
+                               location=docname, exc_info=True)
 
         for node in list(doctree.findall(nodes.reference)):
             if 'future_id' in node.attributes:
@@ -4229,6 +4229,12 @@ class OSIntDomain(Domain):
     def clear_doc(self, docname: str) -> None:
         # ~ self.orgs.pop(docname, None)
         self.quest.clean_docname(docname)
+        for plg in (osint_plugins or {}).get('directive', []):
+            for related in plg.related():
+                data = getattr(self.quest, related)
+                for key, value in list(data.items()):
+                    if value.docname == docname:
+                        data.pop(key)
 
     def merge_domaindata(self, docnames: Set[str], otherdata: dict[str, Any]) -> None:
         # ~ for docname in docnames:
@@ -4356,7 +4362,7 @@ class OSIntDomain(Domain):
                     call_plugin(self, plg, 'process_doc_%s', env, docname, document)
                 except Exception:
                     logger.warning(__("Error when calling process_doc_%s"), plg.name,
-                               location=node, exc_info=True)
+                               location=docname, exc_info=True)
 
     @staticmethod
     def short_signature(signature):

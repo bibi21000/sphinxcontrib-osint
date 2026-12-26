@@ -24,6 +24,9 @@ from werkzeug.serving import make_server
 
 from sphinxcontrib.osint.mesh.routes import mesh_bp
 
+# Fixtures de test des plugins (build Sphinx, cartes hors ligne...)
+pytest_plugins = ['plugin_fixtures']
+
 
 def make_app(registry):
     app = Flask(__name__)

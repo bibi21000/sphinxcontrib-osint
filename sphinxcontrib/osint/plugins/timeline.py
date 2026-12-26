@@ -90,8 +90,8 @@ class Timeline(PluginDirective):
             entry = (name, signature, prefix, domain.env.docname, anchor, 0)
             try:
                 domain.quest.add_timeline(name, label, idx_entry=entry, **options)
-            except Exception:
-                logger.warning(__("Can't add timeline %s(%s) : %s"), node["osint_name"], node["docname"],
+            except Exception as e:
+                logger.warning(__("Can't add timeline %s(%s) : %s"), node["osint_name"], node["docname"], str(e),
                     location=node, exc_info=True)
         domain.add_timeline = add_timeline
 
@@ -136,6 +136,10 @@ class Timeline(PluginDirective):
                     continue
 
                 timeline_name = node["osint_name"]
+                if f'{OSIntTimeline.prefix}.{timeline_name}' not in domain.quest.timelines:
+                    # l'ajout a échoué : déjà signalé par add_timeline
+                    node.replace_self([])
+                    continue
 
                 target_id = f'{OSIntTimeline.prefix}--{make_id(processor.env, processor.document, "", timeline_name)}'
                 # ~ target_node = nodes.target('', '', ids=[target_id])
@@ -245,7 +249,7 @@ class Timeline(PluginDirective):
                 ret_countries = []
                 for timeline in ret_cats:
                     for country in countries:
-                        if country == quest.timelines[timeline].country:
+                        if country in quest.timelines[timeline].countries:
                             ret_countries.append(timeline)
                             break
 
@@ -334,25 +338,25 @@ class OSIntTimeline(OSIntRelated):
         countries, cities, orgs, all_idents, relations, events, links, quotes, sources = self.data_filter(self.cats, self.orgs, self.begin, self.end, self.countries, self.idents, borders=self.borders)
         countries, cities, orgs, all_idents, relations, events, links, quotes, sources = self.data_complete(countries, cities, orgs, all_idents, relations, events, links, quotes, sources, self.cats, self.orgs, self.begin, self.end, self.countries, self.idents, borders=self.borders)
 
-        data_dict = {}
-        for event in events:
-            if self.quest.events[event].begin is not None:
-                data_dict[self.quest.events[event].begin] = self.quest.events[event].sshort
-        dates = []
-        labels = []
+        # une liste et non un dict par date : plusieurs évènements peuvent
+        # avoir la même date
+        data = sorted(
+            (self.quest.events[event].begin, self.quest.events[event].sshort)
+            for event in events
+            if self.quest.events[event].begin is not None
+        )
+        dates = [date for date, _ in data]
+        labels = [label for _, label in data]
 
-        # ~ filename = f'{self.prefix}_{hash(self.name)}_{self.width}x{self.height}.jpg'
-        filename = f'{self.prefix}_{self._imp_hashlib.md5(str(data_dict).encode()).hexdigest()}_{self.width}x{self.height}.jpg'
+        # tout ce qui change le rendu doit changer le nom du fichier
+        key = (data, self.color, self.marker, self.fontsize, self.dpi)
+        filename = f'{self.prefix}_{self._imp_hashlib.md5(str(key).encode()).hexdigest()}_{self.width}x{self.height}.jpg'
+        os.makedirs(output_dir, exist_ok=True)
         filepath = os.path.join(output_dir, filename)
 
         if os.path.isfile(filepath):
             self.filepath = filename
             return filename
-
-        for date, label in sorted(data_dict.items()):
-            # ~ date = datetime.strptime(date_str, '%Y-%m-%d')
-            dates.append(date)
-            labels.append(label)
 
         fig, ax = self._imp_matplotlib_pyplot.subplots(figsize=(self.width / self.dpi, self.height / self.dpi))
 
@@ -361,8 +365,12 @@ class OSIntTimeline(OSIntRelated):
                markersize=10, markerfacecolor=self.color, markeredgecolor='white',
                markeredgewidth=2)
 
+        seen = {}
         for i, (date, label) in enumerate(zip(dates, labels)):
-            y_text = 0.15 if i % 2 == 0 else -0.15
+            # les libellés d'une même date et d'un même côté sont étagés
+            level = seen.get((date, i % 2), 0)
+            seen[(date, i % 2)] = level + 1
+            y_text = (0.15 + 0.2 * level) * (1 if i % 2 == 0 else -1)
             va = 'bottom' if i % 2 == 0 else 'top'
             ha = 'left' if i % 2 == 0 else 'right'
             # ~ y_text = 0.15
