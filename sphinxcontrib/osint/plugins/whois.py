@@ -16,8 +16,8 @@ from docutils import nodes
 from docutils.parsers.rst import directives
 from sphinx.errors import NoUri
 from sphinx.locale import _, __
-from sphinx import addnodes
 from sphinx.util import logging, texescape
+from sphinx.util.osutil import relative_uri
 from typing import ClassVar, cast
 from docutils.nodes import Node
 from sphinx.util.typing import OptionSpec
@@ -66,6 +66,10 @@ class Whois(PluginDirective):
             texinfo=(visit_whois_node, depart_whois_node))
 
     @classmethod
+    def related(cls):
+        return ['whoiss']
+
+    @classmethod
     def Indexes(cls):
         return [IndexWhois]
 
@@ -112,7 +116,7 @@ class Whois(PluginDirective):
                 domain.quest.add_whois(name, label, docname=node['docname'],
                     ids=node['ids'], idx_entry=entry, **options)
             except Exception as e:
-                logger.warning(__("Can't add carto %s(%s) : %s"), node["osint_name"], node["docname"], str(e),
+                logger.warning(__("Can't add whois %s(%s) : %s"), node["osint_name"], node["docname"], str(e),
                     location=node)
             domain.env.app.emit('whois-defined', node)
             if domain.env.config.osint_emit_related_warnings:
@@ -262,6 +266,11 @@ class Whois(PluginDirective):
                     continue
 
                 whois_name = node["osint_name"]
+                if f'{OSIntWhois.prefix}.{whois_name}' not in domain.quest.whoiss:
+                    # l'ajout a échoué : déjà signalé par add_whois
+                    # (replace_self refuse de perdre les ids du nœud)
+                    node.parent.remove(node)
+                    continue
 
                 try:
                     stats = domain.quest.whoiss[ f'{OSIntWhois.prefix}.{whois_name}'].analyse()
@@ -270,58 +279,43 @@ class Whois(PluginDirective):
                     logger.exception("error in whois %s"%whois_name)
                     raise
 
-                with open(stats[1], 'r') as f:
-                    result = cls._imp_json.loads(f.read())
+                infos = {}
+                if os.path.isfile(stats[1]):
+                    with open(stats[1], 'r') as f:
+                        infos = cls._imp_json.loads(f.read()).get('whois') or {}
 
                 bullet_list = nodes.bullet_list()
                 node += bullet_list
-                if 'domain_name' in result['whois']:
-                    list_item = nodes.list_item()
-                    paragraph = nodes.paragraph(f"Domain : {result['whois']['domain_name']}", f"Domain : {result['whois']['domain_name']}")
-                    list_item.append(paragraph)
-                    bullet_list.append(list_item)
-                if 'registrar' in result['whois']:
-                    list_item = nodes.list_item()
-                    paragraph = nodes.paragraph(f"Registrar : {result['whois']['registrar']}", f"Registrar : {result['whois']['registrar']}")
-                    list_item.append(paragraph)
-                    bullet_list.append(list_item)
-                if 'creation_date' in result['whois']:
-                    list_item = nodes.list_item()
-                    paragraph = nodes.paragraph(f"Creation date : {result['whois']['creation_date']}", f"Creation date : {result['whois']['creation_date']}")
-                    list_item.append(paragraph)
-                    bullet_list.append(list_item)
-                if 'expiration_date' in result['whois']:
-                    list_item = nodes.list_item()
-                    paragraph = nodes.paragraph(f"Updated date : {result['whois']['updated_date']}", f"Updated date : {result['whois']['updated_date']}")
-                    list_item.append(paragraph)
-                    bullet_list.append(list_item)
+                for key, title in (('domain_name', 'Domain'),
+                        ('registrar', 'Registrar'),
+                        ('creation_date', 'Creation date'),
+                        ('expiration_date', 'Expiration date'),
+                        ('updated_date', 'Updated date')):
+                    if key in infos:
+                        text = f"{title} : {infos[key]}"
+                        list_item = nodes.list_item()
+                        list_item.append(nodes.paragraph(text, text))
+                        bullet_list.append(list_item)
 
                 paragraph = nodes.paragraph('','')
                 node += paragraph
 
-                if 'link-json' in node.attributes:
-                    dirname = os.path.join(processor.builder.app.outdir, processor.env.config.osint_whois_store)
+                if node.attributes.get('link-json', 'no') != 'no' \
+                        and processor.builder.format == 'html' \
+                        and os.path.isfile(stats[1]):
+                    store = processor.env.config.osint_whois_store
+                    dirname = os.path.join(processor.builder.app.outdir, store)
                     fname = os.path.basename(stats[1])
-                    localf = os.path.join(processor.env.config.osint_whois_store, fname)
                     os.makedirs(dirname, exist_ok=True)
-                    shutil.copyfile(stats[1], os.path.join(os.path.join(dirname, fname)))
+                    shutil.copyfile(stats[1], os.path.join(dirname, fname))
 
-                    download_ref = addnodes.download_reference(
-                        '/' + localf,
-                        'Download json',
-                        refuri='/' + localf,
-                        classes=['download-link'],
-                        refdoc=docname
-                    )
-
-                    # ~ download_ref = addnodes.download_reference(
-                        # ~ '/' + stats[0],
-                        # ~ 'Download json',
-                        # ~ refuri=stats[1],
-                        # ~ classes=['download-link']
-                    # ~ )
+                    # un download_reference créé à ce stade n'est plus traité
+                    # par Sphinx : lien relatif ordinaire
+                    uri = relative_uri(processor.builder.get_target_uri(docname),
+                        f'{store}/{fname}')
                     paragraph = nodes.paragraph()
-                    paragraph.append(download_ref)
+                    paragraph += nodes.reference('', 'Download json',
+                        refuri=uri, classes=['download-link'])
                     node += paragraph
 
                 # ~ node.replace_self(container)
@@ -335,7 +329,7 @@ class Whois(PluginDirective):
             whois_file = os.path.join(ocsv.csv_store, f'{node["osint_name"]}_whois.csv')
             with open(whois_file, 'w') as csvfile:
                 spamwriter = cls._imp_csv.writer(csvfile, quoting=cls._imp_csv.QUOTE_ALL)
-                spamwriter.writerow(['name', 'label', 'description', 'content', 'cats', 'country'] + ['json'] if ocsv.with_json is True else [])
+                spamwriter.writerow(['name', 'label', 'description', 'content', 'cats', 'country'] + (['json'] if ocsv.with_json is True else []))
                 dwhoiss = processor.domain.quest.get_whoiss(orgs=ocsv.orgs, cats=ocsv.cats, countries=ocsv.countries)
                 for whois in dwhoiss:
                     dwhois = processor.domain.quest.whoiss[whois]
@@ -510,29 +504,40 @@ class OSIntWhois(OSIntItem):
     def analyse(self, timeout=30):
         """Analyse it
         """
-        cachef = os.path.join(self.quest.sphinx_env.config.osint_whois_cache, f'{self.name.replace(self.prefix+".","")}.json')
-        ffull = os.path.join(self.quest.sphinx_env.srcdir, cachef)
-        storef = os.path.join(self.quest.sphinx_env.config.osint_whois_store, f'{self.name.replace(self.prefix+".","")}.json')
+        config = self.quest.sphinx_env.config
+        srcdir = self.quest.sphinx_env.srcdir
+        fname = f'{self.name.replace(self.prefix+".","")}.json'
+        cachef = os.path.join(config.osint_whois_cache, fname)
+        ffull = os.path.join(srcdir, cachef)
+        storef = os.path.join(config.osint_whois_store, fname)
+        sfull = os.path.join(srcdir, storef)
 
-        if os.path.isfile(cachef):
+        if os.path.isfile(ffull) and not self._is_failure(ffull):
             return cachef, ffull
-        if os.path.isfile(storef):
-            ffull = os.path.join(self.quest.sphinx_env.srcdir, storef)
-            return storef, ffull
+        if os.path.isfile(sfull):
+            return storef, sfull
         try:
             with self.time_limit(timeout):
                 w = self._imp_whois.whois(self.name)
                 result = {
                     'whois' : dict(w),
                 }
-                with open(cachef, 'w') as f:
+                os.makedirs(os.path.dirname(ffull), exist_ok=True)
+                with open(ffull, 'w') as f:
                     f.write(self._imp_json.dumps(result, indent=2, default=str))
         except Exception:
-            logger.exception('Exception getting whois of %s to %s' %(self.name, cachef))
-            with open(cachef, 'w') as f:
-                f.write(self._imp_json.dumps({'whois':None}))
+            # rien n'est mis en cache : nouvel essai au prochain build
+            logger.warning('Exception getting whois of %s to %s' %(self.name, ffull), exc_info=True)
 
         return cachef, ffull
+
+    def _is_failure(self, path):
+        """Échec mis en cache par les versions précédentes ({"whois": null})"""
+        try:
+            with open(path, 'r') as f:
+                return self._imp_json.loads(f.read()).get('whois') is None
+        except (OSError, ValueError):
+            return False
 
 
 class DirectiveWhois(BaseAdmonition, SphinxDirective):

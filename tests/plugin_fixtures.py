@@ -17,6 +17,9 @@ Elles sont enregistrées par ``conftest.py`` (``pytest_plugins``).
 ``offline_youtube``
     Faux ``pytubefix`` : chaînes et vidéos définies par le test.
 
+``offline_whois``
+    Faux module ``whois`` : réponses définies par le test.
+
 ``plot_spy``
     Enregistre ce que matplotlib/cartopy dessine réellement.
 
@@ -186,6 +189,42 @@ def offline_youtube(monkeypatch):
     return fake
 
 
+class FakeWhois:
+    """Module ``whois`` simulé.
+
+    ``records`` : nom demandé -> dict de réponse ou exception ; les noms
+    absents reçoivent ``default``. ``calls`` garde les noms demandés.
+    """
+
+    def __init__(self):
+        self.records = {}
+        self.calls = []
+        self.default = {
+            'domain_name': 'EXAMPLE.COM',
+            'registrar': 'Bureau SA',
+            'creation_date': '2000-01-02',
+            'expiration_date': '2030-01-02',
+            'updated_date': '2024-05-06',
+        }
+
+    def whois(self, name):
+        self.calls.append(name)
+        record = self.records.get(name, self.default)
+        if isinstance(record, Exception):
+            raise record
+        return record
+
+
+@pytest.fixture
+def offline_whois(monkeypatch):
+    """whois sans réseau."""
+    from sphinxcontrib.osint.plugins.whois import OSIntWhois
+
+    fake = FakeWhois()
+    monkeypatch.setattr(OSIntWhois, '_imp_whois', fake)
+    return fake
+
+
 @pytest.fixture
 def plot_spy(monkeypatch):
     """Capture les appels de dessin, qui sont ensuite réellement exécutés."""
@@ -268,8 +307,8 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
         ``roots/osint_plugins``).
     :param plugins: noms des plugins à activer. Avec le projet de référence,
         carto et timeline le sont toujours (il utilise leurs directives).
-        Si carto ou youtube est actif, ``offline_carto`` ou
-        ``offline_youtube`` l'est automatiquement.
+        Pour carto, youtube et whois, la fixture ``offline_*``
+        correspondante est activée automatiquement.
     :param files: autres documents, ``{nom: contenu}``.
     :param chdir: se placer dans le dossier source, comme ``make html``.
     :param run: lancer le build tout de suite.
@@ -282,6 +321,8 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
             request.getfixturevalue('offline_carto')
         if 'youtube' in plugins:
             request.getfixturevalue('offline_youtube')
+        if 'whois' in plugins:
+            request.getfixturevalue('offline_whois')
         result = OSIntBuild(tmp_path, plugins, builder, conf, parallel)
         shutil.copytree(ROOT, result.src, dirs_exist_ok=True)
         if rst is not None:
