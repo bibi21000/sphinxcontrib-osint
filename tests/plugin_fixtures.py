@@ -14,6 +14,9 @@ Elles sont enregistrées par ``conftest.py`` (``pytest_plugins``).
 ``offline_carto``
     Géocodeur et fonds de carte simulés : aucun accès réseau.
 
+``offline_youtube``
+    Faux ``pytubefix`` : chaînes et vidéos définies par le test.
+
 ``plot_spy``
     Enregistre ce que matplotlib/cartopy dessine réellement.
 
@@ -116,6 +119,73 @@ def offline_carto(monkeypatch):
     return geocoder
 
 
+class FakeVideo:
+    """Vidéo pytubefix. ``broken`` : attributs qui lèvent une exception."""
+
+    def __init__(self, video_id, broken=(), **attrs):
+        self.broken = set(broken)
+        self.attrs = {
+            'watch_url': f'https://youtube.com/watch?v={video_id}',
+            'title': f'Titre {video_id}',
+            'thumbnail_url': f'https://img.example/{video_id}.jpg',
+            'publish_date': '2024-01-02',
+            'views': 10,
+            'keywords': ['osint', video_id],
+            'key_moments': [],
+            'description': f'Description {video_id}',
+        }
+        self.attrs.update(attrs)
+
+    def __getattr__(self, name):
+        if name in ('attrs', 'broken'):
+            raise AttributeError(name)
+        if name in self.broken:
+            raise KeyError(name)
+        try:
+            return self.attrs[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+class FakeYoutube:
+    """Module ``pytubefix`` simulé.
+
+    ``channels`` : url -> liste de ``FakeVideo`` (la plus récente d'abord)
+    ou exception. ``calls`` garde les urls demandées.
+    """
+
+    def __init__(self):
+        self.channels = {}
+        self.calls = []
+
+    def Channel(self, url):
+        self.calls.append(url)
+        videos = self.channels.get(url, [])
+        if isinstance(videos, Exception):
+            raise videos
+        return SimpleNamespace(videos=videos)
+
+    def YouTube(self, url):
+        self.calls.append(url)
+        for videos in self.channels.values():
+            for video in videos:
+                if video.watch_url == url:
+                    return video
+        return FakeVideo(url.split('=')[-1])
+
+
+@pytest.fixture
+def offline_youtube(monkeypatch):
+    """YouTube sans réseau (plugin et commande ``channel``)."""
+    import sys
+    from sphinxcontrib.osint.plugins.youtube import OSIntYtChannel
+
+    fake = FakeYoutube()
+    monkeypatch.setattr(OSIntYtChannel, '_imp_pytubefix', fake)
+    monkeypatch.setitem(sys.modules, 'pytubefix', fake)
+    return fake
+
+
 @pytest.fixture
 def plot_spy(monkeypatch):
     """Capture les appels de dessin, qui sont ensuite réellement exécutés."""
@@ -198,7 +268,8 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
         ``roots/osint_plugins``).
     :param plugins: noms des plugins à activer. Avec le projet de référence,
         carto et timeline le sont toujours (il utilise leurs directives).
-        Si carto est actif, ``offline_carto`` l'est automatiquement.
+        Si carto ou youtube est actif, ``offline_carto`` ou
+        ``offline_youtube`` l'est automatiquement.
     :param files: autres documents, ``{nom: contenu}``.
     :param chdir: se placer dans le dossier source, comme ``make html``.
     :param run: lancer le build tout de suite.
@@ -209,6 +280,8 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
             plugins = {'carto', 'timeline', *plugins}
         if 'carto' in plugins:
             request.getfixturevalue('offline_carto')
+        if 'youtube' in plugins:
+            request.getfixturevalue('offline_youtube')
         result = OSIntBuild(tmp_path, plugins, builder, conf, parallel)
         shutil.copytree(ROOT, result.src, dirs_exist_ok=True)
         if rst is not None:

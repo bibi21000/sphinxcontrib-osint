@@ -169,6 +169,13 @@ def check_plugin(obj, plugin, funcname):
         return True
     return False
 
+def visit_plain_node(self, node) -> None:
+    """Ne rien ajouter autour du contenu (les visiteurs de CollapseNode
+    n'écrivent que du HTML)."""
+
+def depart_plain_node(self, node) -> None:
+    pass
+
 class org_node(nodes.Admonition, nodes.Element):
     pass
 
@@ -4376,6 +4383,9 @@ class OSIntDomain(Domain):
     def resolve_xref(self, env, fromdocname, builder, typ, target, node,
                      contnode):
         logger.debug("match %s,%s", target, node)
+        if target is None:
+            # référence vers un objet inexistant : rien à lier
+            return None
         osinttyp, target = target.split('.', 1)
         logger.debug("match type %s,%s", osinttyp,target)
         if osinttyp in ('relation', 'link', 'quote'):
@@ -4433,10 +4443,11 @@ class OSIntDomain(Domain):
                      for name, sig, typ, docname, anchor, prio
                      in self.get_entries_sourcelists() if sig == target]
         else:
+            match = []
             if 'directive' in osint_plugins:
                 for plg in osint_plugins['directive']:
                     try:
-                        match = call_plugin(self, plg, 'resolve_xref_%s', env, osinttyp, target)
+                        match = call_plugin(self, plg, 'resolve_xref_%s', env, osinttyp, target) or []
                         if len(match) > 0:
                             break
                     except Exception:
@@ -4676,10 +4687,10 @@ def setup(app: Sphinx) -> ExtensionMetadata:
                  texinfo=(visit_csv_node, depart_csv_node))
     app.add_node(CollapseNode,
                  html=(visit_collapse_node, depart_collapse_node),
-                 latex=(visit_collapse_node, depart_collapse_node),
-                 text=(visit_collapse_node, depart_collapse_node),
-                 man=(visit_collapse_node, depart_collapse_node),
-                 texinfo=(visit_collapse_node, depart_collapse_node))
+                 latex=(visit_plain_node, depart_plain_node),
+                 text=(visit_plain_node, depart_plain_node),
+                 man=(visit_plain_node, depart_plain_node),
+                 texinfo=(visit_plain_node, depart_plain_node))
 
 
     if 'directive' in osint_plugins:

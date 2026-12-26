@@ -205,7 +205,7 @@ def channel(common, channel, fix, force, reload):
                     print(traceback.format_exc())
             if updated is True and i > 30:
                 with open(channelf, 'w') as f:
-                    f.write(json.dumps(data, indent=2, default=str))
+                    f.write(json.dumps(result, indent=2, default=str))
                 i = 0
                 updated = False
             else:
@@ -213,7 +213,7 @@ def channel(common, channel, fix, force, reload):
         else:
             if i != 0:
                 with open(channelf, 'w') as f:
-                    f.write(json.dumps(data, indent=2, default=str))
+                    f.write(json.dumps(result, indent=2, default=str))
 
 
         with open(channelf, 'w') as f:

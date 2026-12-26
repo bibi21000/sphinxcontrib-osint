@@ -18,8 +18,8 @@ from docutils import nodes
 from docutils.parsers.rst import directives
 from sphinx.errors import NoUri
 from sphinx.locale import _, __
-from sphinx import addnodes
 from sphinx.util import logging, texescape
+from sphinx.util.osutil import relative_uri
 from typing import ClassVar, cast
 from docutils.nodes import Node
 from sphinx.util.typing import OptionSpec
@@ -68,6 +68,10 @@ class Youtube(PluginDirective):
             text=(visit_ytchannel_node, depart_ytchannel_node),
             man=(visit_ytchannel_node, depart_ytchannel_node),
             texinfo=(visit_ytchannel_node, depart_ytchannel_node))
+
+    @classmethod
+    def related(cls):
+        return ['ytchannels']
 
     @classmethod
     def Indexes(cls):
@@ -131,10 +135,12 @@ class Youtube(PluginDirective):
             if osinttyp == 'ytchannel':
                 match = [(docname, anchor)
                          for name, sig, typ, docname, anchor, prio
-                         in env.get_domain("osint").get_entries_ytchannels() if sig == target]
+                         in env.get_domain("osint").get_entries_youtubes() if sig == target]
                 return match
             return []
         domain.resolve_xref_ytchannel = resolve_xref_ytchannel
+        # nom cherché par OSIntDomain.resolve_xref : resolve_xref_<plugin>
+        domain.resolve_xref_youtube = resolve_xref_ytchannel
 
     @classmethod
     def extend_processor(cls, processor):
@@ -266,6 +272,11 @@ class Youtube(PluginDirective):
                     continue
 
                 ytchannel_name = node["osint_name"]
+                if f'{OSIntYtChannel.prefix}.{ytchannel_name}' not in domain.quest.ytchannels:
+                    # l'ajout a échoué : déjà signalé par add_ytchannel
+                    # (replace_self refuse de perdre les ids du nœud)
+                    node.parent.remove(node)
+                    continue
 
                 stats = domain.quest.ytchannels[ f'{OSIntYtChannel.prefix}.{ytchannel_name}'].filename()
                 # ~ try:
@@ -317,29 +328,21 @@ class Youtube(PluginDirective):
                     paragraph = nodes.paragraph('','')
                     node += paragraph
 
-                    if 'link-json' in node.attributes:
-                        dirname = os.path.join(processor.builder.app.outdir, processor.env.config.osint_ytchannel_store)
+                    if node.attributes.get('link-json') == 'yes' \
+                            and processor.builder.format == 'html':
+                        store = processor.env.config.osint_youtube_store
+                        dirname = os.path.join(processor.builder.app.outdir, store)
                         fname = os.path.basename(stats[1])
-                        localf = os.path.join(processor.env.config.osint_ytchannel_store, fname)
                         os.makedirs(dirname, exist_ok=True)
-                        shutil.copyfile(stats[1], os.path.join(os.path.join(dirname, fname)))
+                        shutil.copyfile(stats[1], os.path.join(dirname, fname))
 
-                        download_ref = addnodes.download_reference(
-                            '/' + localf,
-                            'Download json',
-                            refuri='/' + localf,
-                            classes=['download-link'],
-                            refdoc=docname
-                        )
-
-                        # ~ download_ref = addnodes.download_reference(
-                            # ~ '/' + stats[0],
-                            # ~ 'Download json',
-                            # ~ refuri=stats[1],
-                            # ~ classes=['download-link']
-                        # ~ )
+                        # un download_reference créé à ce stade n'est plus
+                        # traité par Sphinx : lien relatif ordinaire
+                        uri = relative_uri(processor.builder.get_target_uri(docname),
+                            f'{store}/{fname}')
                         paragraph = nodes.paragraph()
-                        paragraph.append(download_ref)
+                        paragraph += nodes.reference('', 'Download json',
+                            refuri=uri, classes=['download-link'])
                         node += paragraph
 
                 except Exception:
@@ -357,7 +360,7 @@ class Youtube(PluginDirective):
             ytchannel_file = os.path.join(ocsv.csv_store, f'{node["osint_name"]}_ytchannel.csv')
             with open(ytchannel_file, 'w') as csvfile:
                 spamwriter = cls._imp_csv.writer(csvfile, quoting=cls._imp_csv.QUOTE_ALL)
-                spamwriter.writerow(['name', 'label', 'description', 'content', 'cats', 'country'] + ['json'] if ocsv.with_json is True else [])
+                spamwriter.writerow(['name', 'label', 'description', 'content', 'cats', 'country'] + (['json'] if ocsv.with_json is True else []))
                 dytchannels = processor.domain.quest.get_ytchannels(orgs=ocsv.orgs, cats=ocsv.cats, countries=ocsv.countries)
                 for ytchannel in dytchannels:
                     dytchannel = processor.domain.quest.ytchannels[ytchannel]
@@ -482,6 +485,8 @@ class Youtube(PluginDirective):
                     result = quest.ytchannels[ytchannel]._imp_json.load(f)
             else :
                 result = {}
+            # chaîne jamais récupérée : on indexe la chaîne seule
+            result.setdefault('videos', {})
 
             obj_ytchannel = quest.ytchannels[ytchannel]
             name = obj_ytchannel.name.replace(OSIntYtChannel.prefix + '.', '')
@@ -541,7 +546,7 @@ class Youtube(PluginDirective):
                 doc.add_value(xapianobj.SLOT_TYPE, obj_ytchannel.prefix + 's')
                 doc.add_value(xapianobj.SLOT_CATS, ','.join(obj_ytchannel.cats))
                 doc.add_value(xapianobj.SLOT_CONTENT, ' '.join(obj_ytchannel.content))
-                doc.add_value(xapianobj.SLOT_COUNTRY, obj_ytchannel.country)
+                doc.add_value(xapianobj.SLOT_COUNTRY, obj_ytchannel.country or '')
                 doc.add_value(xapianobj.SLOT_NAME, name)
                 doc.add_value(xapianobj.SLOT_HASH, channel_hash)
 
@@ -625,7 +630,7 @@ class Youtube(PluginDirective):
                     doc.add_value(xapianobj.SLOT_DESCRIPTION, video_description)
                 doc.add_value(xapianobj.SLOT_TYPE, obj_ytchannel.prefix + 's')
                 doc.add_value(xapianobj.SLOT_CATS, ','.join(obj_ytchannel.cats))
-                doc.add_value(xapianobj.SLOT_COUNTRY, obj_ytchannel.country)
+                doc.add_value(xapianobj.SLOT_COUNTRY, obj_ytchannel.country or '')
                 doc.add_value(xapianobj.SLOT_NAME, name)
                 if publish_date is not None:
                     doc.add_value(xapianobj.SLOT_BEGIN, publish_date)
@@ -748,7 +753,7 @@ class OSIntYtChannel(OSIntItem):
         """
         if self.limit is not None:
             timeout = self.limit * 30
-        filef, filea, dateaf = self.filename()
+        relative, filef, dateaf = self.filename()
 
         if (os.path.isfile(filef) is False) or \
           (self.quest.sphinx_env.config.osint_youtube_ttl > 0 and dateaf is not None and time.time() > dateaf + self.quest.sphinx_env.config.osint_youtube_ttl):
@@ -829,7 +834,8 @@ class OSIntYtChannel(OSIntItem):
             except Exception:
                 logger.warning('Exception storing ytchannel of %s to %s' %(self.name, filef), exc_info=True)
 
-        return filea, filef
+        # même ordre que filename() : (relatif, complet)
+        return relative, filef
 
 
 class DirectiveYtChannel(BaseAdmonition, SphinxDirective):
