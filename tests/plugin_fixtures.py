@@ -20,6 +20,9 @@ Elles sont enregistrées par ``conftest.py`` (``pytest_plugins``).
 ``offline_whois``
     Faux module ``whois`` : réponses définies par le test.
 
+``fake_openwebui``
+    Open WebUI simulé en mémoire (voir ``fake_openwebui.py``).
+
 ``plot_spy``
     Enregistre ce que matplotlib/cartopy dessine réellement.
 
@@ -300,6 +303,24 @@ class OSIntBuild:
 
 
 @pytest.fixture
+def fake_openwebui(monkeypatch):
+    """Remplace le réseau d'``OwebuiAPI`` par un serveur en mémoire."""
+    from urllib3.connection import HTTPConnection
+
+    from fake_openwebui import FakeOpenWebUI, FakeSession
+    from sphinxcontrib.osint import owebuilib
+
+    server = FakeOpenWebUI()
+    # remplacé dans owebuilib seulement : Sphinx utilise aussi requests
+    monkeypatch.setattr(owebuilib, 'requests', SimpleNamespace(
+        Session=lambda: FakeSession(server), exceptions=owebuilib.requests.exceptions))
+    # OwebuiAPI complète cette liste globale à chaque session
+    monkeypatch.setattr(HTTPConnection, 'default_socket_options',
+        list(HTTPConnection.default_socket_options))
+    return server
+
+
+@pytest.fixture
 def build_osint(request, tmp_path, monkeypatch, plugin_state):
     """Fabrique de builds.
 
@@ -307,8 +328,8 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
         ``roots/osint_plugins``).
     :param plugins: noms des plugins à activer. Avec le projet de référence,
         carto et timeline le sont toujours (il utilise leurs directives).
-        Pour carto, youtube et whois, la fixture ``offline_*``
-        correspondante est activée automatiquement.
+        Pour carto, youtube, whois et webui, la fixture simulant le
+        réseau est activée automatiquement.
     :param files: autres documents, ``{nom: contenu}``.
     :param chdir: se placer dans le dossier source, comme ``make html``.
     :param run: lancer le build tout de suite.
@@ -323,6 +344,8 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
             request.getfixturevalue('offline_youtube')
         if 'whois' in plugins:
             request.getfixturevalue('offline_whois')
+        if 'webui' in plugins:
+            request.getfixturevalue('fake_openwebui')
         result = OSIntBuild(tmp_path, plugins, builder, conf, parallel)
         shutil.copytree(ROOT, result.src, dirs_exist_ok=True)
         if rst is not None:

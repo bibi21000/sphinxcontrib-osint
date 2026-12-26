@@ -38,6 +38,23 @@ class DuplicateContentError(Exception):
     pass
 
 
+class OwebuiError(RuntimeError):
+    """open-webui refused a request. `status` is the HTTP status code."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+PUBLIC_READ = {'principal_type': 'user', 'principal_id': '*', 'permission': 'read'}
+
+
+def is_public(grants):
+    """True when `access_grants` gives every user the right to read."""
+    return any(g.get('principal_id') == '*' and g.get('permission') == 'read'
+        for g in grants or [])
+
+
 class AdaptiveConcurrency:
     """AIMD (additive-increase / multiplicative-decrease) concurrency gate.
 
@@ -664,15 +681,75 @@ class OwebuiAPI:
                 break
         return ret
 
-    def api_know_create(self, payload):
-        self._get_session()
+    def _json_or_raise(self, response, action):
+        """Decoded body of `response`, or OwebuiError with the server's reason."""
+        status = getattr(response, 'status_code', 200)
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if status >= 400 or data is None:
+            detail = data.get('detail') if isinstance(data, dict) else None
+            raise OwebuiError(
+                f'{action} failed (status {status}): {detail or data or "no JSON response"}',
+                status=status)
+        return data
 
-        url = f'{self.url_base}/api/v1/knowledge/create'
+    def _get_or_none(self, url, action, params=None):
+        """GET `url`; None when open-webui says the object does not exist."""
+        self._get_session()
+        response = self.session.get(
+            url, params=params,
+            timeout=(self.connect_timeout, self.read_timeout)
+        )
+        try:
+            return self._json_or_raise(response, action)
+        except OwebuiError as err:
+            # some versions answer 401 + "could not find" instead of 404
+            if err.status == 404 or 'could not find' in str(err):
+                return None
+            raise
+
+    def _post(self, url, payload, action):
+        self._get_session()
         response = self.session.post(
             url, json=payload,
             timeout=(self.connect_timeout, self.read_timeout)
         )
-        return response.json()
+        return self._json_or_raise(response, action)
+
+    def api_know_create(self, payload):
+        return self._post(f'{self.url_base}/api/v1/knowledge/create', payload,
+            f'Creation of knowledge {payload.get("name")!r}')
+
+    def api_know_get(self, knowledgeid):
+        """The knowledge base `knowledgeid`, or None when it does not exist."""
+        return self._get_or_none(f'{self.url_base}/api/v1/knowledge/{knowledgeid}',
+            f'Reading knowledge {knowledgeid}')
+
+    def api_know_count_files(self, knowledgeid):
+        ret = self._get_paginated(f'{self.url_base}/api/v1/knowledge/{knowledgeid}/files')
+        return ret['total']
+
+    def share_knowledge(self, knowledgeid):
+        """Let every user read `knowledgeid`, keeping the existing grants.
+
+        A model attached to a knowledge base only uses it for users who can
+        read that base: otherwise open-webui answers without it, silently.
+        """
+        knowledge = self.api_know_get(knowledgeid)
+        if knowledge is None:
+            raise OwebuiError(f'Knowledge {knowledgeid} does not exist', status=404)
+        grants = knowledge.get('access_grants') or []
+        if is_public(grants):
+            return knowledge
+        grants = [{k: g[k] for k in PUBLIC_READ} for g in grants] + [dict(PUBLIC_READ)]
+        ret = self._post(f'{self.url_base}/api/v1/knowledge/{knowledgeid}/access/update',
+            {'access_grants': grants}, f'Sharing knowledge {knowledgeid}')
+        if not is_public(ret.get('access_grants')):
+            raise OwebuiError(f'open-webui dropped the public grant on knowledge {knowledgeid}: '
+                'this user is not allowed to share knowledge publicly')
+        return ret
 
     def api_know_list(self):
         self._get_session()
@@ -705,14 +782,47 @@ class OwebuiAPI:
         return data
 
     def api_model_create(self, payload):
-        self._get_session()
+        return self._post(f'{self.url_base}/api/v1/models/create', payload,
+            f'Creation of model {payload.get("id")!r}')
 
-        url = f'{self.url_base}/api/v1/models/create'
-        response = self.session.post(
-            url, json=payload,
+    def api_model_get(self, modelid):
+        """The custom model `modelid`, or None when there is none."""
+        return self._get_or_none(f'{self.url_base}/api/v1/models/model',
+            f'Reading model {modelid!r}', params={'id': modelid})
+
+    def api_model_update(self, payload):
+        return self._post(f'{self.url_base}/api/v1/models/model/update', payload,
+            f'Update of model {payload.get("id")!r}')
+
+    def api_available_models(self):
+        """Ids of the models usable by this user (`GET /api/models`).
+
+        This call also makes open-webui reload its model list: until then a
+        model just created through the API answers "Model not found".
+        """
+        self._get_session()
+        response = self.session.get(
+            f'{self.url_base}/api/models',
             timeout=(self.connect_timeout, self.read_timeout)
         )
-        return response.json()
+        data = self._json_or_raise(response, 'Listing models')
+        if isinstance(data, dict):
+            data = data.get('data', [])
+        return [mdl['id'] for mdl in data]
+
+    def resolve_base_model(self, base_model, available=None):
+        """Exact id of `base_model` ('mistral' -> 'mistral:latest').
+
+        open-webui accepts any `base_model_id` at creation time but the model
+        is unusable unless it is exactly one of the available ids.
+        """
+        if available is None:
+            available = self.api_available_models()
+        for candidate in (base_model, f'{base_model}:latest'):
+            if candidate in available:
+                return candidate
+        raise OwebuiError(f'Base model {base_model!r} is not available. '
+            f'Available: {", ".join(sorted(available)) or "none"}')
 
     def api_models(self, knowledgeid=None):
         self._get_session()
@@ -725,7 +835,7 @@ class OwebuiAPI:
         for mdl in mdls['items']:
             if 'knowledge' in (mdl.get('meta') or {}):
                 for kld in mdl['meta']['knowledge'] or []:
-                    if kld["id"] == knowledgeid:
+                    if kld.get("id") == knowledgeid:
                         ret['items'].append(mdl)
                         break
         ret["total"] = len(ret["items"])
@@ -1079,8 +1189,10 @@ class OwebuiAPI:
     def create_model(self, name: str, description: str, knowledgeid: str,
             prompt: str, base_model: str, num_ctx: int = 16000,
             max_tokens: int = 900, repeat_penalty: float = 1.15,
-            function_calling: str = 'legacy', public: bool = True) -> dict:
-        """Create a model grounded on the knowledge base `knowledgeid`.
+            function_calling: str = 'legacy', public: bool = True,
+            update_prompt: bool = False) -> dict:
+        """Create a model grounded on the knowledge base `knowledgeid`, or
+        attach that knowledge base to the model if it already exists.
 
         `function_calling`: open-webui (>= 0.13) only injects a model's
         attached knowledge into the prompt (RAG) in 'legacy' mode; in the
@@ -1093,33 +1205,107 @@ class OwebuiAPI:
         True, every user may use it (read-only grant to everyone) - only
         honoured if the owner is an admin or allowed to share models
         publicly, otherwise open-webui silently drops the grant.
+        This does not share the knowledge base: see `share_knowledge`.
+
+        An existing model keeps its settings, access rights and prompt
+        (unless `update_prompt`); only what is needed to use the knowledge
+        is changed. The returned model has two more keys: `_action`
+        ('created', 'updated' or 'unchanged') and `_changes`.
+
+        Raises OwebuiError when open-webui refuses.
         """
-        payload = {
-            "id": name,
-            "name": name,
-            "base_model_id": base_model,
-            "meta": {
-                "description": description,
-                "knowledge": [
-                    {
-                        "id": knowledgeid,
-                        "type": "collection",
-                    }
-                ],
-            },
-            "params": {
-                "system": prompt,
-                "num_ctx": num_ctx,
-                "max_tokens": max_tokens,
-                "repeat_penalty": repeat_penalty,
-            },
+        knowledge = self.api_know_get(knowledgeid)
+        if knowledge is None:
+            raise OwebuiError(f'Knowledge {knowledgeid} does not exist', status=404)
+        # same shape as the items added by the open-webui model editor
+        item = {
+            "id": knowledgeid,
+            "name": knowledge.get('name'),
+            "description": knowledge.get('description'),
+            "type": "collection",
         }
-        if function_calling:
-            payload["params"]["function_calling"] = function_calling
-        if public:
-            payload["access_grants"] = [
-                {"principal_type": "user", "principal_id": "*", "permission": "read"}]
-        return self.api_model_create(payload)
+        available = self.api_available_models()
+        existing = self.api_model_get(name)
+        if existing is not None:
+            ret = self._attach_knowledge(existing, item, prompt, base_model,
+                function_calling, update_prompt, available)
+        else:
+            payload = {
+                "id": name,
+                "name": name,
+                "base_model_id": self.resolve_base_model(base_model, available),
+                "meta": {
+                    "description": description,
+                    "knowledge": [item],
+                },
+                "params": {
+                    "system": prompt,
+                    "num_ctx": num_ctx,
+                    "max_tokens": max_tokens,
+                    "repeat_penalty": repeat_penalty,
+                },
+            }
+            if function_calling:
+                payload["params"]["function_calling"] = function_calling
+            if public:
+                payload["access_grants"] = [dict(PUBLIC_READ)]
+            ret = dict(self.api_model_create(payload))
+            ret['_action'], ret['_changes'] = 'created', []
+        if ret['_action'] != 'unchanged':
+            self.api_available_models()   # make the server load the change
+        return ret
+
+    def _attach_knowledge(self, model, item, prompt, base_model, function_calling,
+            update_prompt, available):
+        """Update an existing model so that it uses the knowledge `item`."""
+        if not model.get('write_access', True):
+            raise OwebuiError(f'Model {model["id"]!r} already exists and this user '
+                'may not modify it', status=403)
+        meta = dict(model.get('meta') or {})
+        params = dict(model.get('params') or {})
+        base = model.get('base_model_id')
+        changes = []
+
+        if base not in available:
+            base = self.resolve_base_model(base_model, available)
+            changes.append(f'base model {model.get("base_model_id")!r} -> {base!r}')
+
+        current = meta.get('knowledge') or []
+        # drop the previous entry, and a deleted base that had the same name
+        kept = [k for k in current if k.get('id') != item['id']
+            and not (k.get('name') == item['name'] and self.api_know_get(k.get('id')) is None)]
+        if kept + [item] != current:
+            if not any(k.get('id') == item['id'] for k in current):
+                changes.append(f'knowledge {item["name"]!r} attached')
+            else:
+                changes.append(f'knowledge {item["name"]!r} refreshed')
+            meta['knowledge'] = kept + [item]
+
+        if function_calling and params.get('function_calling') != function_calling:
+            params['function_calling'] = function_calling
+            changes.append(f'function_calling -> {function_calling!r}')
+
+        capabilities = meta.get('capabilities') or {}
+        if capabilities.get('file_context') is False:
+            meta['capabilities'] = {**capabilities, 'file_context': True}
+            changes.append('file_context capability enabled')
+
+        if prompt and (update_prompt or not params.get('system')) and params.get('system') != prompt:
+            params['system'] = prompt
+            changes.append('system prompt updated')
+
+        if not changes:
+            return {**model, '_action': 'unchanged', '_changes': []}
+        # no access_grants in the payload: open-webui keeps the current ones
+        payload = {
+            'id': model['id'],
+            'name': model.get('name') or model['id'],
+            'base_model_id': base,
+            'meta': meta,
+            'params': params,
+            'is_active': model.get('is_active', True),
+        }
+        return {**self.api_model_update(payload), '_action': 'updated', '_changes': changes}
 
     def status(self) -> dict:
         ok = True

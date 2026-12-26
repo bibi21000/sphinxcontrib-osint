@@ -116,38 +116,6 @@ jobs:
               --flag py<< parameters.python-version >> \
               --token $CODECOV_TOKEN
 
-  audit:
-    description: Audit the dependencies. Informative only, it never fails the pipeline.
-    executor: python
-    steps:
-      - checkout
-      - system-deps
-      - run:
-          name: Install the project and pip-audit
-          command: |
-            pip install --upgrade pip
-            pip install ".[text,bsky,app,webui]"
-            pip list --exclude-editable --format freeze | grep -vi '^sphinxcontrib.osint=' >requirements-audit.txt
-            pip install codecov-cli
-            pip install pip-audit@git+https://github.com/bibi21000/pip-audit@format_junit
-      - run:
-          name: pip-audit
-          command: |
-            mkdir -p test-results/audit
-            pip-audit --requirement requirements-audit.txt --skip-editable \
-              --format junit >test-results/audit/pip-audit.junit.xml || true
-      - store_test_results:
-          path: test-results
-      - run:
-          name: codecov
-          when: always
-          command: |
-            codecovcli do-upload \
-              --report-type test_results \
-              --file test-results/audit/pip-audit.junit.xml \
-              --flag audit \
-              --token $CODECOV_TOKEN
-
   build:
     executor: python
     steps:
@@ -241,11 +209,6 @@ workflows:
           matrix:
             parameters:
               python-version: ["3.11", "3.12", "3.13", "3.14"]
-      - audit:
-          requires: [lint]
-          filters:
-            tags:
-              ignore: /.*/
       - build:
           requires: [lint, test]
           filters:

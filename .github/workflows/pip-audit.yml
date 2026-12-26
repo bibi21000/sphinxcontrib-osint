@@ -1,0 +1,72 @@
+name: pip-audit
+
+# Audit of the dependencies of sphinxcontrib-osint (the project with its `zstd` extra) against the
+# advisory data of PyPI, with pip-audit. It replaces the "audit" job of CircleCI.
+#
+# It runs on every supported Python (3.9 - 3.14, the matrix of CircleCI), because pip resolves
+# different versions of the dependencies on each of them (for instance pyzstd, or the
+# backports on the older interpreters). Each job audits what it has installed.
+#
+# A job FAILS when a vulnerability is found (or when the audit itself cannot run); the report
+# is written in the summary of the run. The workflow also runs every week, because new
+# advisories are published without any commit.
+#
+# Actions are pinned by commit SHA (Dependabot keeps them up to date). The version of
+# pip-audit is pinned in the "Install" step and has to be bumped by hand: pip-audit 2.10
+# requires Python >= 3.10, so Python 3.9 uses 2.9.0, the last release that supports it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    name: pip-audit (Python ${{ matrix.python-version }})
+    # Not ubuntu-latest: it now points to Ubuntu 26.04, for which setup-python has no Python 3.9
+    # build ("version '3.9' ... was not found for Ubuntu 26.04"). Ubuntu 24.04 has 3.9 to 3.14.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the project and pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[zstd]"
+          # The project itself is not on PyPI at this version: audit its dependencies only.
+          python -m pip freeze --exclude sphinxcontrib-osint > requirements-audit.txt
+          if python -c "import sys; raise SystemExit(sys.version_info < (3, 10))"; then
+            python -m pip install "pip-audit==2.10.1"
+          else
+            python -m pip install "pip-audit==2.9.0"
+          fi
+
+      - name: pip-audit
+        run: |
+          status=0
+          # The requirements are the complete, pinned list of what is installed: no resolution
+          # (--no-deps) and no temporary virtual environment (--disable-pip) are needed.
+          pip-audit --requirement requirements-audit.txt --disable-pip --no-deps \
+            --format markdown --output pip-audit.md || status=$?
+          {
+            echo "## pip-audit (Python ${{ matrix.python-version }})"
+            if [ -f pip-audit.md ]; then cat pip-audit.md; else echo "No known vulnerabilities found."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

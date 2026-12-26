@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..osintlib import OSIntCountry, OSIntCity, OSIntOrg, OSIntIdent, OSIntEvent
+from ..owebuicheck import check_configuration
 from ..owebuilib import OwebuiAPI, AdaptiveConcurrency
 from . import Plugin
 
@@ -263,10 +264,27 @@ class WebUI(Plugin):
         return ret
 
     def create_model(self, quest, name, description, knowledgeid, prompt, base_model, num_ctx,
-            max_tokens=900, repeat_penalty=1.15, osint_webui_url=None, osint_webui_token=None):
+            max_tokens=900, repeat_penalty=1.15, osint_webui_url=None, osint_webui_token=None,
+            update_prompt=False):
         owebui = self._get_owebui(quest, osint_webui_url, osint_webui_token)
         return owebui.create_model(name, description, knowledgeid, prompt, base_model, num_ctx,
-            max_tokens, repeat_penalty)
+            max_tokens, repeat_penalty, update_prompt=update_prompt)
+
+    def share_knowledge(self, quest, knowledgeid, osint_webui_url=None, osint_webui_token=None):
+        owebui = self._get_owebui(quest, osint_webui_url, osint_webui_token)
+        return owebui.share_knowledge(knowledgeid)
+
+    def check_configuration(self, quest, knowledge=None, model=None,
+            osint_webui_url=None, osint_webui_token=None):
+        """Check a model and/or a knowledge base. `knowledge` is a name from
+        osint_webui_knowledge, or the name or id of a base on the server.
+        Returns a list of owebuicheck.Finding."""
+        owebui = self._get_owebui(quest, osint_webui_url, osint_webui_token)
+        if knowledge is not None:
+            configured = quest.sphinx_env.config.osint_webui_knowledge or {}
+            if knowledge in configured:
+                knowledge = configured[knowledge]['id']
+        return check_configuration(owebui, knowledge=knowledge, model=model)
 
     # ------------------------------------------------------------------
     # progress bar helper - replaces the
