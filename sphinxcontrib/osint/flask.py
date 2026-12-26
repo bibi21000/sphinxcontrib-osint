@@ -123,6 +123,29 @@ def highlight_filter(text, query):
     pattern = re.compile('|'.join(terms), re.IGNORECASE)
     return pattern.sub(lambda m: f'<mark>{m.group()}</mark>', text)
 
+_HIGHLIGHT_TAGS = re.compile(r'(<span class="highlighted">|</span>)')
+
+def safe_snippet(text):
+    """Neutralise le HTML d'un extrait de document, sauf le surlignage.
+
+    Le contenu indexé vient de pages aspirées et les gabarits sont rendus
+    sans échappement automatique. « & » est laissé tel quel: les extraits
+    de Xapian sont déjà échappés.
+    """
+    parts = _HIGHLIGHT_TAGS.split(str(text or ''))
+    # les indices impairs sont les balises de surlignage capturées
+    for i in range(0, len(parts), 2):
+        parts[i] = parts[i].replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+    return ''.join(parts)
+
+def safe_href(url):
+    """Une URL utilisable dans un attribut href, sans script."""
+    url = str(url or '')
+    scheme = re.sub(r'[\x00-\x20]', '', url).lower().partition(':')[0]
+    if scheme in ('javascript', 'data', 'vbscript'):
+        return '#'
+    return html.escape(url, quote=True)
+
 app = Flask(__name__)
 app.config['BABEL_TRANSLATION_DIRECTORIES'] = os.path.join(os.path.dirname(sphinx.__file__), 'locale')
 app.jinja_env.autoescape = False
@@ -165,12 +188,12 @@ def globalctx(myapp):
 indexer = None
 def init_xapian(directory, sphinx_app):
     # ~ print(directory)
-    if sphinx_app.config.osint_text_translate is None:
-        language = None
-    else:
+    language = None
+    if sphinx_app.config.osint_text_translate is not None:
         language = pycountry.languages.get(alpha_2=sphinx_app.config.osint_text_translate)
     global indexer
-    indexer = XapianIndexer(directory, language=language.name, config=sphinx_app.config)
+    indexer = XapianIndexer(directory, language=language.name if language else None,
+        config=sphinx_app.config)
 
 # Jeton pour l'endpoint /admin/reload ci-dessous, à définir via la
 # variable d'environnement OSINT_ADMIN_TOKEN. Si elle n'est pas définie,
@@ -416,7 +439,10 @@ def searchadv():
             **ctx,
             **globalctx(app))
 
-    page = int(request.args.get('page', 1))
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except ValueError:
+        page = 1
     per_page = 50
     offset = (page - 1) * per_page
 
@@ -453,6 +479,14 @@ def searchadv():
         for result in results['results']:
             if result.get('country'):
                 result['country'] = country_labels.get(result['country'], result['country'])
+            result['context'] = safe_snippet(result.get('context'))
+            result['filepath'] = safe_href(result.get('filepath'))
+            # l'index donne des couples (adresse, texte), la recherche
+            # sur la quête de simples adresses
+            result['url'] = [
+                (safe_href(link), safe_snippet(text)) for link, text in (
+                    (url, url) if isinstance(url, str) else url
+                    for url in result.get('url') or [])]
 
         return render_template('searchadv.html',
             query=query,
@@ -662,6 +696,31 @@ def catch_all(my_path):
         my_path += '.html'
     return send_from_directory(app.config['UPLOAD_HTML'], my_path)
 
+def _quest_dir(paths, default):
+    """Dossier du projet où installer nos fichiers.
+
+    La première entrée de `paths` n'est utilisée que si elle est relative:
+    d'autres extensions y ajoutent des chemins absolus vers leurs paquets,
+    et Path(srcdir) / candidat abandonnerait alors srcdir.
+    """
+    if paths:
+        candidate = paths[0]
+        if candidate and not Path(candidate).is_absolute():
+            return candidate
+    return default
+
+def declare_quest_paths(app, config):
+    """Ajoute à la configuration les dossiers où nos fichiers sont installés:
+    sans cela Sphinx ne trouve pas questbox.html ni quest.css. Fait à
+    'config-inited', le chargeur de gabarits étant créé avant
+    'builder-inited'."""
+    static_dir = _quest_dir(config.html_static_path, '_static')
+    if static_dir not in config.html_static_path:
+        config.html_static_path = [*config.html_static_path, static_dir]
+    template_dir = _quest_dir(config.templates_path, '_templates')
+    if template_dir not in config.templates_path:
+        config.templates_path = [*config.templates_path, template_dir]
+
 def add_quest_css(app):
     """
     """
@@ -678,11 +737,7 @@ def add_quest_css(app):
     # (e.g. .../sphinx/templates/graphviz/graphviz.css). Always fall back
     # to our own fixed dir name unless the configured value is a safe
     # relative path.
-    static_dir = '_static'
-    if hasattr(app.config, 'html_static_path') and app.config.html_static_path:
-        candidate = app.config.html_static_path[0]
-        if candidate and not Path(candidate).is_absolute():
-            static_dir = candidate
+    static_dir = _quest_dir(getattr(app.config, 'html_static_path', None), '_static')
 
     static_path = Path(app.srcdir) / static_dir
 
@@ -718,14 +773,7 @@ def add_quest_html(app):
 
     ext_path = Path(__file__).parent / '_templates'
 
-    # See add_quest_css() above: app.config.templates_path[0] is not
-    # guaranteed to be our own relative '_templates' dir, and joining an
-    # absolute candidate would silently discard app.srcdir.
-    template_dir = '_templates'
-    if hasattr(app.config, 'templates_path') and app.config.templates_path:
-        candidate = app.config.templates_path[0]
-        if candidate and not Path(candidate).is_absolute():
-            template_dir = candidate
+    template_dir = _quest_dir(getattr(app.config, 'templates_path', None), '_templates')
 
     templates_path = Path(app.srcdir) / template_dir
 
@@ -772,6 +820,9 @@ def flask_app_config(app):
     """
     """
     app.add_config_value('secret_key', 'change-me', 'html')
+    # après la validation de Sphinx (800), qui retire de html_static_path les
+    # dossiers pas encore créés
+    app.connect('config-inited', declare_quest_paths, priority=900)
     app.connect('builder-inited', add_quest_css)
     app.connect('builder-inited', add_quest_html)
 

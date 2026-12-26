@@ -4,7 +4,7 @@
    indexer.search()), on ajoute à la requête lexicale Xapian la partie
    vectorielle fusionnée (RRF) avec elle. #}
 {% macro qstring(results) -%}
-{{ results.query_string }}{% if results.semantic %} {{ _('+ sémantique') }} (« {{ results.query }} »){% endif %}
+{{ results.query_string|e }}{% if results.semantic %} {{ _('+ sémantique') }} (« {{ results.query|e }} »){% endif %}
 {%- endmacro %}
 {% macro pagination() -%}
 {% if results.total > per_page %}
@@ -64,15 +64,15 @@
   {% endif %}
   {% block searchbox %}
   {% if error %}
-  <div class="message error">{{ error }}</div>
+  <div class="message error">{{ error|e }}</div>
   </br>
   {% endif %}
   {% if notice %}
-  <div class="message">{{ notice }}</div>
+  <div class="message">{{ notice|e }}</div>
   </br>
   {% endif %}
   {% if query_string %}
-  <div class="message">{{ query_string }}</div>
+  <div class="message">{{ query_string|e }}</div>
   </br>
   {% endif %}
   <form action="" method="get">
@@ -88,7 +88,7 @@
             <span class="op-tip{% if loop.last %} op-tip-last{% endif %}">
                 <label for="operators_{{ foperator[0] }}"{% if foperator[2] %} class="op-disabled"{% endif %}>{{ foperator[0] }}</label>
                 <input type="radio" id="operators_{{ foperator[0] }}" name="o" value="{{ foperator[0] }}"{% if foperator[1] == 1 %} checked{% endif %}{% if foperator[2] %} disabled{% endif %} aria-describedby="operators_help_{{ foperator[0] }}"/>
-                <span class="op-tip-text" role="tooltip" id="operators_help_{{ foperator[0] }}">{{ operator_help[foperator[0]] }}{% if foperator[3] %}<br><em>{{ _('Indisponible') }} : {{ foperator[3] }}</em>{% endif %}</span>
+                <span class="op-tip-text" role="tooltip" id="operators_help_{{ foperator[0] }}">{{ operator_help[foperator[0]] }}{% if foperator[3] %}<br><em>{{ _('Indisponible') }} : {{ foperator[3]|e }}</em>{% endif %}</span>
             </span>
         {% endfor %}
     <br>
@@ -116,18 +116,18 @@
     Country :
         <select multiple id="country" name="c">
             {% for cc in fcountries %}
-                <option value="{{ cc[0] }}" {% if cc[2] == 1 %} selected{% endif %}>{{ cc[1] }}</option>
+                <option value="{{ cc[0]|e }}" {% if cc[2] == 1 %} selected{% endif %}>{{ cc[1]|e }}</option>
             {% endfor %}
         </select>
     Cats :
         <select multiple id="cat" name="a">
             {% for ca in fcats %}
-                <option value="{{ ca[0] }}" {% if ca[1] == 1 %} selected{% endif %}>{{ ca[0] }}</option>
+                <option value="{{ ca[0]|e }}" {% if ca[1] == 1 %} selected{% endif %}>{{ ca[0]|e }}</option>
             {% endfor %}
         </select>
     <br>
     <br>
-    <input type="text" name="q" aria-labelledby="search-documentation" value="{{ query }}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
+    <input type="text" name="q" aria-labelledby="search-documentation" value="{{ (query or '')|e }}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
     <input type="submit" value="{{ _('search') }}" />
     <input type="submit" name="reset" value="{{ _('Reset') }}" />
     <span id="search-progress" style="padding-left: 10px"></span>
@@ -147,12 +147,12 @@
 
                     {% for result in results.results %}
                         <li class="kind-text">
-                            <a href="{{ result.filepath }}" data-score="{{ result.score }}">{{ result.title|safe }}</a> <span class="score">{{ result.score|safe }}%</span>
+                            <a href="{{ result.filepath }}" data-score="{{ result.score }}">{{ result.title|e }}</a> <span class="score">{{ result.score|safe }}%</span>
                             <p class="description">
-                                {{ result.description|truncate(100)|safe }}<br/>
+                                {{ (result.description or '')|truncate(100)|e }}<br/>
                             </p>
                             <p class="infos">
-                                {% if result.begin is not none and result.begin != "" %} {{ result.begin|safe }} - {% endif %}{{ result.cats|safe }} - {{ result.country|safe }} - {{ result.name|safe }}
+                                {% if result.begin is not none and result.begin != "" %} {{ result.begin|e }} - {% endif %}{{ result.cats|e }} - {{ result.country|e }} - {{ result.name|e }}
                             </p>
                             <p class="context">{{ result.context|safe }}</p>
                             {% for url in result.url %}

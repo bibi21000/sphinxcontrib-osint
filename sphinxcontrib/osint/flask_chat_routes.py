@@ -127,9 +127,9 @@ def _set_visitor_cookie(response, vid, ttl):
 
 @chat_bp.route('/chat/<agent>/<knowledge>', methods=['POST'])
 def chat(agent, knowledge):
-    payload = request.get_json(silent=True) or {}
-    question = payload.get('question')
-    if not question:
+    payload = request.get_json(silent=True)
+    question = payload.get('question') if isinstance(payload, dict) else None
+    if not question or not isinstance(question, str):
         return jsonify(error='missing "question"'), 400
 
     state = _get_chat_state()

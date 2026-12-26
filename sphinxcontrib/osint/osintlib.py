@@ -1809,6 +1809,8 @@ class OSIntQuest(OSIntBase):
             types = ['orgs', 'idents', 'events', 'sources']
         elif isinstance(types, str):
             types = types.split(',')
+        else:
+            types = list(types)     # 'sources' en est retiré ci-dessous
         if 'sources' in types:
             do_sources = True
             types.remove('sources')
