@@ -43,7 +43,7 @@ commands:
         description: Comma separated extras of pyproject.toml.
         type: string
         # What the tests import. analyse (torch, spacy...) is not needed and very big.
-        default: "dev,text,bsky,app,webui"
+        default: "dev,text,bsky,app,webui,carto,timeline,whois"
     steps:
       - system-deps
       - run:
