@@ -23,6 +23,9 @@ Elles sont enregistrées par ``conftest.py`` (``pytest_plugins``).
 ``fake_openwebui``
     Open WebUI simulé en mémoire (voir ``fake_openwebui.py``).
 
+``replace_lazy``
+    Remplace un import paresseux (``_imp_*``) sans importer le vrai module.
+
 ``plot_spy``
     Enregistre ce que matplotlib/cartopy dessine réellement.
 
@@ -106,7 +109,28 @@ class FakeGeocoder:
 
 
 @pytest.fixture
-def offline_carto(monkeypatch):
+def replace_lazy():
+    """Remplace un attribut ``reify_classmethod`` sans l'évaluer.
+
+    ``monkeypatch.setattr`` lit l'ancienne valeur, ce qui importe le vrai
+    module : le test échouerait là où il n'est pas installé.
+    """
+    saved = []
+
+    def _replace(cls, name, value):
+        saved.append((cls, name, cls.__dict__.get(name)))
+        setattr(cls, name, value)
+
+    yield _replace
+    for cls, name, original in reversed(saved):
+        if original is None:      # hérité d'une classe parente
+            delattr(cls, name)
+        else:
+            setattr(cls, name, original)
+
+
+@pytest.fixture
+def offline_carto(monkeypatch, replace_lazy):
     """Cartes sans réseau : géocodeur simulé, fonds Natural Earth vides."""
     pytest.importorskip('cartopy')
     pytest.importorskip('pycountry')
@@ -119,9 +143,9 @@ def offline_carto(monkeypatch):
 
     empty = ShapelyFeature([], crs.PlateCarree())
     geocoder = FakeGeocoder()
-    monkeypatch.setattr(OSIntCarto, '_imp_cartopy_feature', SimpleNamespace(
+    replace_lazy(OSIntCarto, '_imp_cartopy_feature', SimpleNamespace(
         LAND=empty, OCEAN=empty, COASTLINE=empty, BORDERS=empty))
-    monkeypatch.setattr(OSIntCarto, '_imp_geopy_geocoders', geocoder)
+    replace_lazy(OSIntCarto, '_imp_geopy_geocoders', geocoder)
     return geocoder
 
 
@@ -181,13 +205,13 @@ class FakeYoutube:
 
 
 @pytest.fixture
-def offline_youtube(monkeypatch):
+def offline_youtube(monkeypatch, replace_lazy):
     """YouTube sans réseau (plugin et commande ``channel``)."""
     import sys
     from sphinxcontrib.osint.plugins.youtube import OSIntYtChannel
 
     fake = FakeYoutube()
-    monkeypatch.setattr(OSIntYtChannel, '_imp_pytubefix', fake)
+    replace_lazy(OSIntYtChannel, '_imp_pytubefix', fake)
     monkeypatch.setitem(sys.modules, 'pytubefix', fake)
     return fake
 
@@ -219,12 +243,12 @@ class FakeWhois:
 
 
 @pytest.fixture
-def offline_whois(monkeypatch):
+def offline_whois(replace_lazy):
     """whois sans réseau."""
     from sphinxcontrib.osint.plugins.whois import OSIntWhois
 
     fake = FakeWhois()
-    monkeypatch.setattr(OSIntWhois, '_imp_whois', fake)
+    replace_lazy(OSIntWhois, '_imp_whois', fake)
     return fake
 
 
