@@ -61,6 +61,15 @@ def test_search_page(site):
     assert '<script>alert' not in page
 
 
+def test_expansion_is_shown_and_can_be_disabled(site):
+    page = search(site, 'q=globex')
+    assert 'Recherche étendue à' in page and 'Compagnie Initech' in page
+    assert 'x=0' in page
+    page = search(site, 'q=globex&x=0')
+    assert 'Recherche étendue à' not in page
+    assert '<input type="hidden" name="x" value="0"/>' in page
+
+
 def mesh(site, lang):
     return PeerRegistry(self_id='a', self_url='', lang=lang, xapian_dir=site.xapian,
         translate_fn=lambda text, dest, src: (True, text))

@@ -55,6 +55,12 @@ def test_build_and_search(project):
     assert 'Fuzzy:' in output and 'Total:2' in output
 
 
+def test_search_expands_altlabels(project):
+    project.ok('build')
+    assert "Extended 'globex' to: ACME, Globex" in project.ok('search', 'globex')
+    assert 'Extended' not in project.ok('search', '--no-expand', 'globex')
+
+
 def test_search_by_filters_only(project):
     project.ok('build')
     assert 'Réunion secrète' in project.ok('search', '--cats', 'alpha', '--types', 'events')

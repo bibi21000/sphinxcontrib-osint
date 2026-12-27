@@ -178,7 +178,7 @@ def test_old_schema_is_rebuilt(quest_index):
     db = xapian.WritableDatabase(idx.path, xapian.DB_OPEN)
     db.set_metadata('schema_version', '1')
     db.close()
-    assert 'Index schema changed (1 -> 3)' in idx.run()
+    assert 'Index schema changed (1 -> 4)' in idx.run()
 
 
 def test_automatic_compaction(quest_index):
@@ -287,8 +287,6 @@ def test_country_is_indexed(quest_index):
 
 
 @pytest.mark.parametrize('field', ['author', 'title', 'excerpt'])
-@pytest.mark.xfail(strict=True, reason="auteur, titre et résumé sont indexés "
-    "sans sanitize(), contrairement aux requêtes")
 def test_accented_metadata(quest_index, field):
     idx = quest_index(texts={'s1': {field: 'Résumé'}})
     assert idx.names('Résumé') == ['acme']

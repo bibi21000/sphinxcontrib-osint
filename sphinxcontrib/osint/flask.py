@@ -333,6 +333,8 @@ def searchadv():
     # des cas de fautes de frappe à moindre coût. Le rerank RapidFuzz
     # reste disponible en opt-in via la case à cocher du formulaire.
     use_fuzzy = 'f' in args and not reset
+    # x=0 : ne pas étendre la requête aux noms alternatifs
+    no_expand = args.get('x', [''])[0] == '0' and not reset
     ffuzzy = [('1', 1 if use_fuzzy else 0)]
 
     if 's' in args and args['s'][0] in ('oldest', 'newest') and not reset:
@@ -454,7 +456,7 @@ def searchadv():
                 cats=cats, types=types, countries=countries,
                 offset=offset, limit=per_page, op='OR' if use_sem else operators[0],
                 distance=200, load_json=True, highlighted='<span class="highlighted">%s</span>',
-                sort=sort, semantic=use_sem)
+                sort=sort, semantic=use_sem, expand=not no_expand)
             if os.environ.get('OSINT_DEBUG_SEARCH'):
                 app.logger.warning(
                     "searchadv debug: url=%s operators=%s sem_ok=%s sem_reason=%r "
@@ -496,6 +498,7 @@ def searchadv():
             operators=operators,
             notice=notice,
             f=1 if use_fuzzy else None,
+            x=0 if no_expand else None,
             s=sort,
             results=results,
             page=page,

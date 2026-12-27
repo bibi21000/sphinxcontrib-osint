@@ -25,6 +25,7 @@ from html.parser import HTMLParser
 from sphinx.application import Sphinx
 from sphinx.util import logging
 
+from . import xapian_aliases
 from .plugins import collect_plugins
 from .osintlib import OSIntQuest
 try:
@@ -147,7 +148,7 @@ class XapianIndexer:
         # depuis zéro si elles diffèrent, plutôt que de laisser une base
         # au format obsolète devenir silencieusement invisible aux
         # nouvelles requêtes.
-        self.SCHEMA_VERSION = "3"
+        self.SCHEMA_VERSION = "4"
         self.PREFIX_TITLE = "S"
         self.PREFIX_DESCRIPTION = "D"
         self.PREFIX_BEGIN = "B"
@@ -232,6 +233,7 @@ class XapianIndexer:
         # désactive le cache.
         self.POOL_CACHE_SIZE = 32
         self.POOL_CACHE_TTL = 120
+        self._alias_cache = (None, {})
         self._pool_cache = OrderedDict()
         self._pool_cache_lock = threading.Lock()
 
@@ -373,14 +375,14 @@ class XapianIndexer:
                             indexer.index_text(self.sanitize(data['text']))
                     if 'author' in data and data['author'] is not None:
                         indexer.increase_termpos()
-                        indexer.index_text(data['author'], 1, self.PREFIX_AUTHOR)
-                        indexer.index_text(data['author'])
+                        indexer.index_text(self.sanitize(data['author']), 1, self.PREFIX_AUTHOR)
+                        indexer.index_text(self.sanitize(data['author']))
                     if 'title' in data and data['title'] is not None:
                         indexer.increase_termpos()
-                        indexer.index_text(data['title'])
+                        indexer.index_text(self.sanitize(data['title']))
                     if 'excerpt' in data and data['excerpt'] is not None:
                         indexer.increase_termpos()
-                        indexer.index_text(data['excerpt'])
+                        indexer.index_text(self.sanitize(data['excerpt']))
                     data_json.append(data)
 
             if self.app.config.osint_analyse_enabled is True:
@@ -404,11 +406,11 @@ class XapianIndexer:
                                 try:
                                     oidt = quest.idents[idt[0]]
                                     indexer.increase_termpos()
-                                    indexer.index_text(oidt.label)
+                                    indexer.index_text(self.sanitize(oidt.label))
                                     if oidt.altlabels is not None:
                                         for midt in oidt.altlabels.split('|'):
                                             indexer.increase_termpos()
-                                            indexer.index_text(midt)
+                                            indexer.index_text(self.sanitize(midt))
                                 except Exception:
                                     logger.exception("Error in ident %s for source %s" % (idt, src))
                     if 'countries' in data and data['countries'] is not None and data['countries'] != '':
@@ -419,11 +421,11 @@ class XapianIndexer:
                                 try:
                                     oidt = quest.countries[idt[0]]
                                     indexer.increase_termpos()
-                                    indexer.index_text(oidt.label)
+                                    indexer.index_text(self.sanitize(oidt.label))
                                     if oidt.altlabels is not None:
                                         for midt in oidt.altlabels.split('|'):
                                             indexer.increase_termpos()
-                                            indexer.index_text(midt)
+                                            indexer.index_text(self.sanitize(midt))
                                 except Exception:
                                     logger.exception("Error in country %s for source %s" % (idt, src))
                     if 'cities' in data and data['cities'] is not None and data['cities'] != '':
@@ -434,11 +436,11 @@ class XapianIndexer:
                                 try:
                                     oidt = quest.cities[idt[0]]
                                     indexer.increase_termpos()
-                                    indexer.index_text(oidt.label)
+                                    indexer.index_text(self.sanitize(oidt.label))
                                     if oidt.altlabels is not None:
                                         for midt in oidt.altlabels.split('|'):
                                             indexer.increase_termpos()
-                                            indexer.index_text(midt)
+                                            indexer.index_text(self.sanitize(midt))
                                 except Exception:
                                     logger.exception("Error in city %s for source %s" % (idt, src))
 
@@ -447,12 +449,11 @@ class XapianIndexer:
         if urls:
             indexer.index_text(self.sanitize(' '.join(urls)))
 
-    def _index_altlabels(self, db, indexer, doc, obj):
+    def _index_altlabels(self, indexer, obj):
         """Indexe les identités alternatives (altlabels) d'un pays, d'une
-        ville, d'une org ou d'un ident comme texte de recherche, et les
-        relie au libellé principal via des synonymes Xapian, pour que
-        chercher avec n'importe quelle variante connue (nom d'usage,
-        ancien nom, alias...) remonte l'entité.
+        ville, d'une org ou d'un ident comme texte de recherche de sa fiche.
+        Les autres documents sont trouvés par extension de la requête
+        (cf. xapian_aliases).
 
         Ne concerne que les types qui portent effectivement un attribut
         `altlabels` dans osintlib.py (countries, cities, orgs, idents).
@@ -480,14 +481,6 @@ class XapianIndexer:
                 indexer.index_text(self.sanitize(label), 2, self.PREFIX_ALTLABELS)
                 indexer.index_text(self.sanitize(label))
             indexer.increase_termpos()
-
-            # Synonymes: relie toutes les variantes entre elles (graphe
-            # complet) pour que la correspondance fonctionne peu importe
-            # celle tapée par l'utilisateur.
-            for a in uniq_variants:
-                for b in uniq_variants:
-                    if a.lower() != b.lower():
-                        db.add_synonym(a.lower(), b.lower())
 
         return '|'.join(uniq_variants)
 
@@ -786,7 +779,7 @@ class XapianIndexer:
                     indexer.index_text(name, 1, self.PREFIX_NAME)
                     indexer.index_text(name)
 
-                    altlabels_value = self._index_altlabels(db, indexer, doc, obj_country)
+                    altlabels_value = self._index_altlabels(indexer, obj_country)
 
                     self._index_sources(quest, indexer, doc, sources, linked_sources, remove=False)
 
@@ -859,7 +852,7 @@ class XapianIndexer:
                     indexer.index_text(name, 1, self.PREFIX_NAME)
                     indexer.index_text(name)
 
-                    altlabels_value = self._index_altlabels(db, indexer, doc, obj_city)
+                    altlabels_value = self._index_altlabels(indexer, obj_city)
 
                     self._index_sources(quest, indexer, doc, sources, linked_sources, remove=False)
 
@@ -932,7 +925,7 @@ class XapianIndexer:
                     indexer.index_text(name, 1, self.PREFIX_NAME)
                     indexer.index_text(name)
 
-                    altlabels_value = self._index_altlabels(db, indexer, doc, obj_org)
+                    altlabels_value = self._index_altlabels(indexer, obj_org)
 
                     self._index_sources(quest, indexer, doc, sources, linked_sources, remove=False)
 
@@ -1002,7 +995,7 @@ class XapianIndexer:
                     indexer.index_text(name, 1, self.PREFIX_NAME)
                     indexer.index_text(name)
 
-                    altlabels_value = self._index_altlabels(db, indexer, doc, obj_ident)
+                    altlabels_value = self._index_altlabels(indexer, obj_ident)
 
                     self._index_sources(quest, indexer, doc, sources, linked_sources, remove=False)
 
@@ -1194,6 +1187,12 @@ class XapianIndexer:
 
             if stale_identifiers:
                 progress_callback(f"✓ Purged {len(stale_identifiers)} stale entries")
+
+            # Noms alternatifs: reconstruits à chaque passe, donc jamais périmés
+            groups = xapian_aliases.build_groups(quest)
+            db.set_metadata(xapian_aliases.METADATA_KEY,
+                            json.dumps(groups, ensure_ascii=False))
+            progress_callback(f"✓ {len(groups)} groups of alternative names")
 
             self._flag_phonetic_duplicates(quest, progress_callback)
 
@@ -1814,6 +1813,17 @@ class XapianIndexer:
         result['status'] = 'repaired'
         return result
 
+    def _aliases(self, db):
+        """Table des noms alternatifs de l'index, relue s'il a changé."""
+        raw = db.get_metadata(xapian_aliases.METADATA_KEY)
+        if raw != self._alias_cache[0]:
+            try:
+                self._alias_cache = (raw, xapian_aliases.load_table(raw))
+            except ValueError:
+                logger.exception("Unreadable alternative names, run `build`")
+                self._alias_cache = (raw, {})
+        return self._alias_cache[1]
+
     def _get_read_db(self):
         """Retourne une connexion Xapian en lecture, réutilisée d'un appel
         à l'autre au lieu d'être réouverte intégralement à chaque fois.
@@ -2048,8 +2058,12 @@ class XapianIndexer:
             cats=None, types=None, countries=None,
             offset=0, limit=10,
             highlighted='', load_json=False, distance=50,
-            op='OR', sort='relevance', semantic=False):
+            op='OR', sort='relevance', semantic=False, expand=True):
         """Recherche dans l'index
+
+        expand: un nom connu dans la requête est étendu à tous ses
+        altlabels (cf. xapian_aliases). Le dict retourné liste les
+        extensions appliquées dans 'expanded'.
 
         semantic: True pour une recherche hybride BM25 + sémantique (si un
         embedder est configuré et que l'index contient des vecteurs; sinon
@@ -2082,17 +2096,18 @@ class XapianIndexer:
         query = " ".join(query.strip().split())
 
         qp = xapian.QueryParser()
-        stemmer = self._stemmer_for_query(query)
+        matches_found = []
+        remainder = query
+        if expand:
+            remainder, matches_found = xapian_aliases.split_query(query, self._aliases(db))
+        # la langue se devine sur le reste: des noms propres la font mal deviner
+        stemmer = self._stemmer_for_query(remainder)
         qp.set_stemmer(stemmer)
         qp.set_stemming_strategy(qp.STEM_SOME)
         qp.set_database(db)
         # FLAG_SPELLING_CORRECTION exploite le dictionnaire orthographique
         # alimenté à l'indexation (FLAG_SPELLING) pour proposer une requête
         # corrigée ("did you mean") en cas de faute de frappe.
-        # FLAG_SYNONYM exploite les synonymes enregistrés pour les
-        # altlabels (identités connues des idents/orgs/villes/pays) afin
-        # qu'une variante de nom retrouve l'entité même sans correspondance
-        # exacte dans le texte indexé.
         #
         # On passe les flags directement à parse_query() plutôt que via
         # qp.set_flags(): cette dernière méthode s'est révélée absente sur
@@ -2104,7 +2119,6 @@ class XapianIndexer:
         flags = (
             xapian.QueryParser.FLAG_DEFAULT
             | xapian.QueryParser.FLAG_SPELLING_CORRECTION
-            | xapian.QueryParser.FLAG_SYNONYM
         )
 
         if op == 'OR':
@@ -2117,7 +2131,7 @@ class XapianIndexer:
         # que "cafe" retrouve "café" et vice versa. `query` (original,
         # avec accents) reste utilisé pour l'affichage/le surlignage —
         # seul le texte réellement envoyé à parse_query() est replié.
-        parse_query_str = self.sanitize(query)
+        parse_query_str = self.sanitize(remainder)
         # Parse la requête
         try:
             xapian_query = qp.parse_query(parse_query_str, flags)
@@ -2137,6 +2151,15 @@ class XapianIndexer:
             corrected_query = ''
         if isinstance(corrected_query, bytes):
             corrected_query = corrected_query.decode('utf-8')
+
+        if matches_found:
+            parts = [xapian_aliases.names_query(labels) for _, labels in matches_found]
+            if remainder:
+                parts.insert(0, xapian_query)
+            xapian_query = xapian.Query(
+                xapian.Query.OP_OR if op == 'OR' else xapian.Query.OP_AND, parts)
+            # la correction ne porterait que sur le reste de la requête
+            corrected_query = ''
 
         filter_queries = []
         if cats is not None:
@@ -2243,7 +2266,7 @@ class XapianIndexer:
             # page ni du sens du tri par date: on le réutilise tel quel.
             cache_key = self._pool_cache_key(
                 db, query, op, use_semantic, use_fuzzy, fuzzy_threshold,
-                pool_size, semantic_k, cats, types, countries)
+                pool_size, semantic_k, cats, types, countries) + (bool(expand),)
             pool = self._pool_cache_get(cache_key)
 
         semantic_used = False
@@ -2293,7 +2316,9 @@ class XapianIndexer:
             # Recherche floue complémentaire si activée: retrie tout le pool
             # récupéré selon le score combiné (et applique le seuil).
             if use_fuzzy and results:
-                results = self._fuzzy_rerank(query, results, fuzzy_threshold)
+                results = self._fuzzy_rerank(
+                    query, results, fuzzy_threshold,
+                    xapian_aliases.variants(query, matches_found))
 
             # On ne met pas en cache un pool dont la partie sémantique a
             # échoué (serveur d'embeddings momentanément injoignable): sinon
@@ -2345,10 +2370,18 @@ class XapianIndexer:
             | xapian.MSet.SNIPPET_EMPTY_WITHOUT_MATCH
         )
 
+        # Avec des noms alternatifs, Xapian ne surligne que partiellement les
+        # expressions: les extraits sont calculés sur la liste de leurs mots.
+        snippeter = matches
+        if matches_found:
+            marker = xapian.Enquire(db)
+            marker.set_query(xapian_aliases.highlight_query(remainder, matches_found))
+            snippeter = marker.get_mset(0, 1)
+
         # Calcule le snippet seulement pour la page finalement retournée.
         for result in results:
             try:
-                result['context'] = matches.snippet(
+                result['context'] = snippeter.snippet(
                     result['data'], snippet_length, stemmer, snippet_flags,
                     hi_start, hi_end, '...'
                 )
@@ -2372,6 +2405,7 @@ class XapianIndexer:
             'corrected_query': corrected_query,
             'sort': sort,
             'semantic': semantic_used,
+            'expanded': [{'match': text, 'labels': labels} for text, labels in matches_found],
         }
 
     def doc_count(self):
@@ -2442,15 +2476,63 @@ class XapianIndexer:
             return 0
         return (sum(best_scores) / len(best_scores)) * 100
 
-    def _fuzzy_rerank(self, query, results, threshold):
-        """Réordonne les résultats avec RapidFuzz (algorithme amélioré)"""
-        fuzzy_results = []
+    def _fuzzy_score(self, query, title_lower):
+        """(score flou 0-100, score phonétique, tous les mots présents)."""
         query_lower = query.lower()
         query_tokens = set(query_lower.split())
+        title_tokens = set(title_lower.split())
+
+        # 1. Token Set Ratio - ignore l'ordre et les duplications
+        token_set_score = fuzz.token_set_ratio(query_lower, title_lower)
+
+        # 2. Token Sort Ratio - trie les tokens avant comparaison
+        token_sort_score = fuzz.token_sort_ratio(query_lower, title_lower)
+
+        # 3. WRatio - ratio pondéré automatique (meilleur algorithme)
+        wratio_score = fuzz.WRatio(query_lower, title_lower)
+
+        # 4. Partial Ratio - sous-chaînes
+        partial_score = fuzz.partial_ratio(query_lower, title_lower)
+
+        # 5. Jaccard similarity sur les tokens
+        if query_tokens and title_tokens:
+            jaccard = len(query_tokens & title_tokens) / len(query_tokens | title_tokens)
+            jaccard_score = jaccard * 100
+        else:
+            jaccard_score = 0
+
+        # 6. Similarité phonétique (Jaro-Winkler + Metaphone) — capte
+        # les variantes de noms propres que la distance d'édition
+        # seule peut manquer (cf. _phonetic_score).
+        phonetic_score = self._phonetic_score(query_tokens, title_tokens)
+
+        # 7. Bonus si tous les tokens de la requête sont présents
+        all_tokens_present = query_tokens.issubset(title_tokens)
+        token_bonus = 10 if all_tokens_present else 0
+
+        # Score fuzzy combiné avec pondération optimisée
+        fuzzy_score = (
+            wratio_score * 0.30 +           # Meilleur algo général
+            token_set_score * 0.20 +        # Bon pour mots-clés désordonnés
+            token_sort_score * 0.15 +       # Ordre flexible
+            partial_score * 0.15 +          # Sous-chaînes
+            jaccard_score * 0.10 +          # Intersection tokens
+            phonetic_score * 0.10           # Variantes de noms propres
+        ) + token_bonus
+
+        # Normalise le score final
+        fuzzy_score = min(100, fuzzy_score)
+        return fuzzy_score, phonetic_score, all_tokens_present
+
+    def _fuzzy_rerank(self, query, results, threshold, variants=None):
+        """Réordonne les résultats avec RapidFuzz (algorithme amélioré).
+
+        `variants`: la requête et ses réécritures avec les noms alternatifs;
+        chaque résultat garde le meilleur score parmi elles.
+        """
+        fuzzy_results = []
 
         for result in results:
-            # ~ print(type(result))
-            # ~ print(result)
             # Compare against the entity's title + description rather than
             # the raw SLOT_DATA JSON blob (source texts, yt_text, etc.):
             # that blob is noisy free text unrelated to how well the query
@@ -2459,48 +2541,9 @@ class XapianIndexer:
             if result.get('description'):
                 match_text += ' ' + result['description']
             title_lower = match_text.lower()
-            title_tokens = set(title_lower.split())
 
-            # 1. Token Set Ratio - ignore l'ordre et les duplications
-            token_set_score = fuzz.token_set_ratio(query_lower, title_lower)
-
-            # 2. Token Sort Ratio - trie les tokens avant comparaison
-            token_sort_score = fuzz.token_sort_ratio(query_lower, title_lower)
-
-            # 3. WRatio - ratio pondéré automatique (meilleur algorithme)
-            wratio_score = fuzz.WRatio(query_lower, title_lower)
-
-            # 4. Partial Ratio - sous-chaînes
-            partial_score = fuzz.partial_ratio(query_lower, title_lower)
-
-            # 5. Jaccard similarity sur les tokens
-            if query_tokens and title_tokens:
-                jaccard = len(query_tokens & title_tokens) / len(query_tokens | title_tokens)
-                jaccard_score = jaccard * 100
-            else:
-                jaccard_score = 0
-
-            # 6. Similarité phonétique (Jaro-Winkler + Metaphone) — capte
-            # les variantes de noms propres que la distance d'édition
-            # seule peut manquer (cf. _phonetic_score).
-            phonetic_score = self._phonetic_score(query_tokens, title_tokens)
-
-            # 7. Bonus si tous les tokens de la requête sont présents
-            all_tokens_present = query_tokens.issubset(title_tokens)
-            token_bonus = 10 if all_tokens_present else 0
-
-            # Score fuzzy combiné avec pondération optimisée
-            fuzzy_score = (
-                wratio_score * 0.30 +           # Meilleur algo général
-                token_set_score * 0.20 +        # Bon pour mots-clés désordonnés
-                token_sort_score * 0.15 +       # Ordre flexible
-                partial_score * 0.15 +          # Sous-chaînes
-                jaccard_score * 0.10 +          # Intersection tokens
-                phonetic_score * 0.10           # Variantes de noms propres
-            ) + token_bonus
-
-            # Normalise le score final
-            fuzzy_score = min(100, fuzzy_score)
+            fuzzy_score, phonetic_score, all_tokens_present = max(
+                self._fuzzy_score(variant, title_lower) for variant in variants or [query])
 
             if fuzzy_score >= threshold:
                 result['fuzzy_score'] = round(fuzzy_score, 2)

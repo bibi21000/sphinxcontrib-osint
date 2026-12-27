@@ -83,9 +83,11 @@ def build(common):
 @click.option('--types', default=None, help="Types of data to search separated by commas")
 @click.option('--cats', default=None, help="Cats of data to search separated by commas")
 @click.option('--countries', default=None, help="Countries of data to search separated by commas")
+@click.option('--expand/--no-expand', default=True,
+              help="Extend a known name to all its alternative labels (default: yes)")
 @click.argument('query', default=None)
 @click.pass_obj
-def search(common, fuzzy, threshold, sort, offset, limit, home, types, cats, countries, query):
+def search(common, fuzzy, threshold, sort, offset, limit, home, types, cats, countries, expand, query):
     """Search"""
     sourcedir, builddir = parser_makefile(common.docdir)
     app = get_app(sourcedir=sourcedir, builddir=builddir)
@@ -119,12 +121,14 @@ def search(common, fuzzy, threshold, sort, offset, limit, home, types, cats, cou
         results = indexer.search(query,
             use_fuzzy=fuzzy, fuzzy_threshold=threshold,
             limit=limit, offset=offset, sort=sort,
-            cats=cats, types=types, countries=countries)
+            cats=cats, types=types, countries=countries, expand=expand)
     else:
         results = data.search(cats=cats, countries=countries, types=types, limit=limit, offset=offset, sort=sort)
 
     print(f"\n=== Results for: '{results['query']}' ===")
     print(f"Found : Display:{len(results['results'])} / Total:{results['total']}\n")
+    for item in results.get('expanded', []):
+        print(f"Extended '{item['match']}' to: {', '.join(item['labels'])}")
 
     for result in results['results']:
         print(f"[{result['rank']}] {result['title']}")
