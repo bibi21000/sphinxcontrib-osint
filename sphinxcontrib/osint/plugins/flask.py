@@ -83,4 +83,22 @@ class Flask(Plugin):
             # modèle d'embedding, autoriser 2 modèles chargés côté serveur:
             # OLLAMA_MAX_LOADED_MODELS=2 (variable d'environnement d'Ollama).
             ('osint_ollama_keep_alive', None, ''),
+            # Mesh : recherche répartie entre plusieurs serveurs (cf. mesh/).
+            # Désactivé par défaut. osint_mesh_peer_id est alors obligatoire.
+            ('osint_mesh_enabled', False, ''),
+            ('osint_mesh_peer_id', None, ''),
+            ('osint_mesh_self_url', '', ''),
+            # langue annoncée ; à défaut osint_text_translate
+            ('osint_mesh_lang', None, ''),
+            # jeton partagé entre pairs ; sans lui les routes /mesh/v1 sont ouvertes
+            ('osint_mesh_secret', None, ''),
+            # fichier JSON des pairs de départ: {"peers": [{"id", "url", "lang"}]}
+            ('osint_mesh_bootstrap', None, ''),
+            ('osint_mesh_sync_timeout', 10, ''),
+            ('osint_mesh_keywords_limit', 300, ''),
+            ('osint_mesh_keywords_min_length', 3, ''),
+            ('osint_mesh_keywords_translate', True, ''),
+            ('osint_mesh_entities_limit', 500, ''),
+            # fichier JSON des traductions de mots-clés déjà obtenues
+            ('osint_mesh_translation_memory', '', ''),
         ]

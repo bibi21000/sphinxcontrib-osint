@@ -307,8 +307,6 @@ def test_context_is_text(quest_index):
     assert isinstance(item['context'], str)
 
 
-@pytest.mark.xfail(strict=True, reason="sans load_json, la liste d'adresses est "
-    "parcourue caractère par caractère")
 def test_urls_without_load_json(quest_index):
     item = quest_index().indexer.search('globex')['results'][0]
     assert item['url'] == [('http://example.com/1', 'http://example.com/1')]

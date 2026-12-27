@@ -138,13 +138,19 @@ def flask_module(monkeypatch, plugin_state):
 
 
 @pytest.fixture
-def site(build_osint, flask_module, tmp_path, monkeypatch):
+def extra_conf():
+    """Options ajoutées au conf.py du site, à surcharger par un test."""
+    return ''
+
+
+@pytest.fixture
+def site(build_osint, flask_module, tmp_path, monkeypatch, extra_conf):
     """Un site construit, servi par ``create_flask_app``."""
     result = build_osint(RST, run=False)
     # comme en production : c'est cette option qui fait charger ``.flask``
     with open(result.src / 'conf.py', 'a', encoding='utf-8') as conf:
         conf.write("\nosint_flask_enabled = True\ntemplates_path = ['_templates']\n"
-            "osint_text_translate = 'fr'\n")
+            "osint_text_translate = 'fr'\n" + extra_conf)
     result.build()
     docdir = tmp_path / 'docdir'
     builddir = docdir / 'build'

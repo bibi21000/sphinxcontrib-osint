@@ -83,7 +83,5 @@ def test_search_page_snippet_is_readable(site):
     assert "b'" not in page.split('class="context">')[1].split('</p>')[0]
 
 
-@pytest.mark.xfail(strict=True, reason="search() renvoie un dictionnaire, "
-    "le mesh le parcourt comme une liste")
 def test_mesh_local_search(site):
     assert mesh(site, 'fr')._xapian_local_search('globex')[0]['title'] == 'ACME'

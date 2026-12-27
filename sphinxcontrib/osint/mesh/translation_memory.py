@@ -58,7 +58,10 @@ class TranslationMemory:
             return
         try:
             with open(self.path, 'r', encoding='utf-8') as fp:
-                self._data = json.load(fp)
+                data = json.load(fp)
+            if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+                raise ValueError('format inattendu')
+            self._data = data
         except (OSError, ValueError):
             logger.exception(
                 'Impossible de charger la mémoire de traduction %s, on repart d\'un cache vide',

@@ -26,8 +26,7 @@ from functools import wraps
 
 from flask import Blueprint, abort, current_app, jsonify, request
 
-from .registry import MESH_TOKEN_HEADER, PeerRegistry
-from .translation_memory import TranslationMemory
+from .registry import MESH_TOKEN_HEADER, registry_from_config
 
 logger = logging.getLogger(__name__)
 
@@ -41,26 +40,9 @@ def _sphinx_config():
 
 
 def _build_registry(cfg):
-    registry = PeerRegistry(
-        self_id=cfg.osint_mesh_peer_id,
-        self_url=cfg.osint_mesh_self_url,
-        # osint_mesh_lang est la langue "annoncée" (route /info) ; si elle
-        # n'est pas configurée explicitement, on retombe sur la langue
-        # réelle de l'index (osint_text_translate) -- c'est celle-là qui
-        # compte pour savoir depuis quelle langue traduire les mots-clés.
-        lang=cfg.osint_mesh_lang or getattr(cfg, 'osint_text_translate', None),
-        xapian_dir=current_app.config.get('UPLOAD_XAPIAN'),
-        keywords_limit=cfg.osint_mesh_keywords_limit,
-        keywords_min_length=cfg.osint_mesh_keywords_min_length,
-        entities_limit=getattr(cfg, 'osint_mesh_entities_limit', 500),
-        secret=cfg.osint_mesh_secret,
-        timeout=cfg.osint_mesh_sync_timeout,
-        translate_keywords=getattr(cfg, 'osint_mesh_keywords_translate', True),
-        translation_memory=TranslationMemory(getattr(cfg, 'osint_mesh_translation_memory', '') or None),
-    )
-    if cfg.osint_mesh_bootstrap:
-        registry.load_bootstrap(cfg.osint_mesh_bootstrap)
-    return registry
+    return registry_from_config(
+        cfg, current_app.config.get('UPLOAD_XAPIAN'),
+        srcdir=getattr(current_app.config['SPHINX'], 'srcdir', '.'))
 
 
 def _get_mesh_state():
@@ -214,14 +196,17 @@ def search():
     Payload attendu : `{"q": "ukraine sanctions", "limit": 10}`.
     """
     registry = _get_mesh_state()['registry']
-    payload = request.get_json(silent=True) or {}
-    query = (payload.get('q') or '').strip()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+    query = payload.get('q')
+    query = query.strip() if isinstance(query, str) else ''
     if not query:
         return jsonify(error='paramètre "q" manquant ou vide'), 400
 
     try:
         limit = int(payload.get('limit', 10))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         limit = 10
     # borne raisonnable : un pair ne doit pas pouvoir faire demander à un
     # autre un nombre de résultats arbitrairement grand.

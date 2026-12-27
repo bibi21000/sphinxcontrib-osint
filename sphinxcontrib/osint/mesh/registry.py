@@ -22,6 +22,8 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
+import os
+import math
 import threading
 import time
 
@@ -30,12 +32,56 @@ import requests
 from .aggregation import aggregate_results
 from .keywords import extract_canonical_labels, extract_top_terms
 
+from .translation_memory import TranslationMemory
+
 logger = logging.getLogger(__name__)
 
 #: en-tête HTTP utilisé pour authentifier les appels entre pairs (secret
 #: partagé -- volontairement simple pour un premier jet ; un schéma par
 #: pair avec sa propre clé est une amélioration possible plus tard).
 MESH_TOKEN_HEADER = 'X-Mesh-Token'
+
+
+def _is_web_url(url):
+    return isinstance(url, str) and url.startswith(('http://', 'https://'))
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _dicts(value):
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _strings(value):
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def registry_from_config(cfg, xapian_dir, srcdir='.'):
+    """PeerRegistry décrit par les options osint_mesh_* de conf.py, pairs de
+    départ chargés. Les chemins relatifs le sont au dossier source."""
+    def path(value):
+        return os.path.join(srcdir, value) if value else None
+
+    registry = PeerRegistry(
+        self_id=cfg.osint_mesh_peer_id,
+        self_url=cfg.osint_mesh_self_url,
+        # à défaut de langue annoncée, celle de l'index
+        lang=cfg.osint_mesh_lang or getattr(cfg, 'osint_text_translate', None),
+        xapian_dir=xapian_dir,
+        keywords_limit=cfg.osint_mesh_keywords_limit,
+        keywords_min_length=cfg.osint_mesh_keywords_min_length,
+        entities_limit=getattr(cfg, 'osint_mesh_entities_limit', 500),
+        secret=cfg.osint_mesh_secret,
+        timeout=cfg.osint_mesh_sync_timeout,
+        translate_keywords=getattr(cfg, 'osint_mesh_keywords_translate', True),
+        translation_memory=TranslationMemory(
+            path(getattr(cfg, 'osint_mesh_translation_memory', ''))),
+    )
+    if cfg.osint_mesh_bootstrap:
+        registry.load_bootstrap(path(cfg.osint_mesh_bootstrap))
+    return registry
 
 
 class PeerRegistry:
@@ -118,8 +164,8 @@ class PeerRegistry:
         """
         with open(path, 'r', encoding='utf-8') as fp:
             data = json.load(fp)
-        for entry in data.get('peers', []):
-            self.add_peer(entry['id'], entry['url'], entry.get('lang'), source='bootstrap')
+        for entry in _dicts(_dict(data).get('peers')):
+            self.add_peer(entry.get('id'), entry.get('url'), entry.get('lang'), source='bootstrap')
 
     def add_peer(self, peer_id, url, lang=None, source='peer'):
         """Ajoute ou met à jour un pair. Ne touche jamais aux mots-clés déjà
@@ -129,10 +175,19 @@ class PeerRegistry:
         """
         if peer_id == self.self_id:
             return
-        url = (url or '').rstrip('/')
+        # le jeton du mesh est envoyé à cette adresse : uniquement du web
+        if not isinstance(peer_id, str) or not peer_id or not _is_web_url(url):
+            logger.warning('Pair mesh ignoré, identifiant ou adresse invalide: %r %r', peer_id, url)
+            return
+        url = url.rstrip('/')
+        if not isinstance(lang, str):
+            lang = None
         with self._lock:
             existing = self._peers.get(peer_id)
             if existing is not None:
+                # un pair ne peut pas détourner l'adresse d'un pair du bootstrap
+                if existing['source'] == 'bootstrap' and source != 'bootstrap':
+                    return
                 existing['url'] = url
                 if lang is not None:
                     existing['lang'] = lang
@@ -337,18 +392,23 @@ class PeerRegistry:
             logger.warning('Synchro mesh avec %s (%s) en échec: %s', peer_id, base, exc)
             return False
 
+        if not (isinstance(info, dict) and isinstance(kws, dict) and isinstance(others, dict)):
+            logger.warning('Synchro mesh avec %s (%s) en échec: réponse invalide', peer_id, base)
+            return False
+
         with self._lock:
-            peer['lang'] = info.get('lang', peer['lang'])
-            peer['keywords'] = set(kws.get('keywords', []))
+            if isinstance(info.get('lang'), str):
+                peer['lang'] = info['lang']
+            peer['keywords'] = set(_strings(kws.get('keywords')))
             peer['keywords_at'] = kws.get('generated_at')
             # les entités publiées ne sont pas forcément déjà en
             # minuscules (elles gardent leur casse d'origine, cf.
             # extract_canonical_labels) -- on normalise à la lecture
             # côté pair pour un matching insensible à la casse plus tard.
-            peer['entities'] = {e.lower() for e in kws.get('entities', [])}
+            peer['entities'] = {e.lower() for e in _strings(kws.get('entities'))}
             peer['entities_at'] = kws.get('entities_generated_at')
 
-        for entry in others.get('peers', []):
+        for entry in _dicts(others.get('peers')):
             entry_id = entry.get('id')
             if entry_id and entry_id != self.self_id:
                 self.add_peer(entry_id, entry.get('url'), entry.get('lang'), source='peer')
@@ -417,7 +477,7 @@ class PeerRegistry:
         from ..xapianlib import XapianIndexer  # import différé, cf. keywords.py
         indexer = XapianIndexer(self.xapian_dir, language=self._stemmer_language_name())
         try:
-            raw_results = indexer.search(local_query, limit=limit)
+            raw_results = indexer.search(local_query, limit=limit)['results']
         except Exception:
             logger.exception('Recherche mesh locale en échec pour la requête %r', local_query)
             return []
@@ -426,7 +486,10 @@ class PeerRegistry:
             {
                 'title': r.get('title', ''),
                 'description': r.get('description', ''),
-                'url': r.get('url', ''),
+                # search() donne des couples (adresse, contexte) : un pair
+                # attend une seule adresse, et uniquement web
+                'url': next((u for u, _context in r.get('url') or []
+                             if _is_web_url(u)), ''),
                 'type': r.get('type', ''),
                 'country': r.get('country', ''),
                 'score': r.get('score', 0),
@@ -511,7 +574,7 @@ class PeerRegistry:
         except (requests.RequestException, ValueError) as exc:
             logger.warning('Recherche mesh chez %s (%s) en échec: %s', peer_id, base, exc)
             return []
-        return [self._sanitize_remote_result(r) for r in payload.get('results', [])]
+        return [self._sanitize_remote_result(r) for r in _dicts(_dict(payload).get('results'))]
 
     @staticmethod
     def _sanitize_remote_result(result):
@@ -526,10 +589,18 @@ class PeerRegistry:
         doivent être échappés à l'affichage (côté template), pas ici :
         ce n'est pas à cette couche de décider du contexte de rendu.
         """
-        url = result.get('url', '')
-        if url and not (url.startswith('http://') or url.startswith('https://')):
-            result = dict(result, url='')
-        return result
+        clean = dict(result)
+        url = clean.get('url', '')
+        clean['url'] = url if _is_web_url(url) else ''
+        for key in ('title', 'description', 'type', 'country'):
+            value = clean.get(key)
+            clean[key] = value if isinstance(value, str) else ''
+        try:
+            score = float(clean.get('score') or 0)
+        except (TypeError, ValueError, OverflowError):
+            score = 0.0
+        clean['score'] = score if math.isfinite(score) else 0.0
+        return clean
 
     def mesh_search(self, query, mode='fast', limit_per_peer=10,
                      total_limit=None, aggregation_method='minmax', max_workers=None):

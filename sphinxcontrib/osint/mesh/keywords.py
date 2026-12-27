@@ -104,8 +104,8 @@ def extract_canonical_labels(db_path, limit=None, min_length=2):
     Volontairement PAS traduites par l'appelant (cf. PeerRegistry, point
     "noms canoniques" de la conception) : ce sont en général des noms
     propres, souvent stables d'une langue à l'autre ou déjà multilingues
-    via les altlabels (`_index_altlabels` dans xapianlib.py relie déjà
-    toutes les variantes connues d'une même entité en synonymes Xapian --
+    via les altlabels (la recherche étend déjà une
+    requête à toutes les variantes connues, cf. xapian_aliases.py --
     si l'auteur a saisi une variante anglaise, elle est ici telle quelle).
     Faire passer un nom propre dans un traducteur généraliste risque de
     le déformer plus que ça n'aide à le faire matcher.

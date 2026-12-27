@@ -16,25 +16,13 @@ import sys
 import click
 
 from . import parser_makefile, cli, get_app
-from ..mesh.registry import PeerRegistry
+from ..mesh.registry import registry_from_config
 from ..mesh.translation_memory import TranslationMemory
 
 
 def _build_registry(app, builddir):
-    cfg = app.config
-    return PeerRegistry(
-        self_id=cfg.osint_mesh_peer_id,
-        self_url=cfg.osint_mesh_self_url,
-        lang=cfg.osint_mesh_lang or getattr(cfg, 'osint_text_translate', None),
-        xapian_dir=os.path.join(builddir, 'xapian'),
-        keywords_limit=cfg.osint_mesh_keywords_limit,
-        keywords_min_length=cfg.osint_mesh_keywords_min_length,
-        entities_limit=getattr(cfg, 'osint_mesh_entities_limit', 500),
-        secret=cfg.osint_mesh_secret,
-        timeout=cfg.osint_mesh_sync_timeout,
-        translate_keywords=getattr(cfg, 'osint_mesh_keywords_translate', True),
-        translation_memory=TranslationMemory(getattr(cfg, 'osint_mesh_translation_memory', '') or None),
-    )
+    return registry_from_config(
+        app.config, os.path.join(builddir, 'xapian'), srcdir=app.srcdir)
 
 
 @cli.command(name='mesh-sync')
@@ -68,7 +56,7 @@ def mesh_sync(common):
     sourcedir, builddir = parser_makefile(common.docdir)
     app = get_app(sourcedir=sourcedir, builddir=builddir)
 
-    if app.config.osint_mesh_enabled is False:
+    if not app.config.osint_mesh_enabled:
         print('Plugin mesh is not enabled')
         sys.exit(2)
 
@@ -77,7 +65,6 @@ def mesh_sync(common):
         sys.exit(2)
 
     registry = _build_registry(app, builddir)
-    registry.load_bootstrap(app.config.osint_mesh_bootstrap)
 
     if not registry.known_peers():
         print('No peer in bootstrap, nothing to sync')
@@ -109,7 +96,7 @@ def mesh_keywords(common, force):
     sourcedir, builddir = parser_makefile(common.docdir)
     app = get_app(sourcedir=sourcedir, builddir=builddir)
 
-    if app.config.osint_mesh_enabled is False:
+    if not app.config.osint_mesh_enabled:
         print('Plugin mesh is not enabled')
         sys.exit(2)
 
@@ -150,7 +137,7 @@ def mesh_search_cmd(common, query, mode, limit, total_limit, aggregation):
     sourcedir, builddir = parser_makefile(common.docdir)
     app = get_app(sourcedir=sourcedir, builddir=builddir)
 
-    if app.config.osint_mesh_enabled is False:
+    if not app.config.osint_mesh_enabled:
         print('Plugin mesh is not enabled')
         sys.exit(2)
 
@@ -159,7 +146,6 @@ def mesh_search_cmd(common, query, mode, limit, total_limit, aggregation):
         sys.exit(2)
 
     registry = _build_registry(app, builddir)
-    registry.load_bootstrap(app.config.osint_mesh_bootstrap)
     # il faut les mots-clés/entités des pairs pour que le mode 'fast'
     # puisse sélectionner qui interroger -- une seule passe de sync ici,
     # pas la peine de la répéter (cf. mesh-sync pour un rafraîchissement
@@ -183,6 +169,7 @@ def mesh_search_cmd(common, query, mode, limit, total_limit, aggregation):
         print(f'[{peer_id}] ({score:.2f}) {title}')
         if url:
             print(f'    {url}')
+@cli.command(name='mesh-translation-set')
 @click.argument('term')
 @click.argument('translation')
 @click.option('--lang', default=None, help="Langue source (défaut: osint_mesh_lang / osint_text_translate)")
@@ -192,7 +179,7 @@ def mesh_translation_set(common, term, translation, lang):
 
     Exemple : une traduction bancale repérée dans `mesh-keywords` --
 
-        <CLI_ENTRYPOINT> mesh-translation-set guerre war
+        osint_mesh mesh-translation-set guerre war
 
     L'entrée est écrite immédiatement sur disque (osint_mesh_translation_memory)
     et ne sera plus jamais renvoyée au traducteur externe pour ce terme.
@@ -205,6 +192,7 @@ def mesh_translation_set(common, term, translation, lang):
     if not memory_path:
         print('osint_mesh_translation_memory is not configured')
         sys.exit(2)
+    memory_path = os.path.join(app.srcdir, memory_path)
 
     src_lang = lang or cfg.osint_mesh_lang or getattr(cfg, 'osint_text_translate', None)
     if not src_lang:

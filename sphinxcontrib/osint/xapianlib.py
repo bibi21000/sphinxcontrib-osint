@@ -1914,6 +1914,21 @@ class XapianIndexer:
             while len(self._pool_cache) > self.POOL_CACHE_SIZE:
                 self._pool_cache.popitem(last=False)
 
+    @staticmethod
+    def _url_list(value):
+        """Adresses d'un document, stockées en JSON (liste) ou, pour les
+        anciens index, en texte simple. Sans cela une chaîne serait parcourue
+        lettre par lettre."""
+        try:
+            urls = json.loads(value)
+        except ValueError:
+            urls = value
+        if isinstance(urls, str):
+            urls = [urls]
+        elif not isinstance(urls, list):
+            urls = []
+        return [u for u in urls if isinstance(u, str) and u]
+
     def _finalize_results(self, db, results, load_json, query, highlighted):
         """Complète les résultats « légers » de la page affichée avec les
         champs coûteux (SLOT_DATA, URL + context_url, etc.). Le tri, le
@@ -1931,10 +1946,7 @@ class XapianIndexer:
                     # supprimé de l'index depuis la mise en cache du pool
                     continue
             data = doc.get_value(self.SLOT_DATA).decode('utf-8')
-            if load_json is True:
-                url = json.loads(doc.get_value(self.SLOT_URL).decode('utf-8'))
-            else:
-                url = doc.get_value(self.SLOT_URL).decode('utf-8')
+            url = self._url_list(doc.get_value(self.SLOT_URL).decode('utf-8'))
             result.update({
                 'filepath': doc.get_data().decode('utf-8'),
                 'type': doc.get_value(self.SLOT_TYPE).decode('utf-8'),

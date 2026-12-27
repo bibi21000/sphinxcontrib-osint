@@ -174,7 +174,6 @@ def test_without_translate_language(project, command):
     project.ok(*command)
 
 
-@pytest.mark.xfail(strict=True, reason="search() sans load_json : adresses lettre par lettre")
 def test_search_shows_urls(project):
     project.ok('build')
     assert 'http://example.com/1' in project.ok('search', 'globex')

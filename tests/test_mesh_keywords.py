@@ -63,8 +63,8 @@ def test_extract_top_terms_excludes_prefixed_terms(tmp_path):
     # ni le terme booléen de catégorie...
     assert not any('conflit' in t for t in terms)
     # ...ni un terme provenant uniquement du champ titre préfixé "S"
-    # (ex: "sommet" n'apparaît QUE dans un titre, jamais dans le texte libre)
-    assert 'sommet' not in terms
+    # (ex: "economiques" n'apparaît QUE dans un titre, jamais dans le texte libre)
+    assert 'economiques' not in terms
 
 
 def test_extract_top_terms_respects_min_length(tmp_path):

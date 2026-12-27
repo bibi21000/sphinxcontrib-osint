@@ -577,6 +577,40 @@ def get_parents_source(source):
         ret.append((p.label, url))
     return ret
 
+def register_mesh(myapp, config):
+    """Ajoute les routes /mesh/v1 appelées par les pairs."""
+    from .mesh.routes import mesh_bp
+    if mesh_bp.name not in myapp.blueprints:
+        myapp.register_blueprint(mesh_bp)
+    if not config.osint_mesh_secret:
+        myapp.logger.warning("osint_mesh_secret is not set: the mesh routes are open to anyone")
+
+@app.route('/searchmesh.html')
+def searchmesh():
+    if not app.config['SPHINX'].config.osint_mesh_enabled:
+        from flask import abort
+        abort(404)
+    query = request.args.get('q', '').strip()
+    mode = 'deep' if request.args.get('m') == 'deep' else 'fast'
+    results = error = None
+    if query:
+        try:
+            from .mesh.routes import get_mesh_registry
+            found = get_mesh_registry().mesh_search(query, mode=mode, total_limit=50)
+            results = {'total': len(found), 'results': found, 'query_string': query}
+        except Exception:
+            app.logger.exception("Error in searchmesh()")
+            error = _("La recherche mesh a échoué, voir le journal du serveur.")
+
+    ensure_writing_prepared()
+    return render_template('searchmesh.html',
+        query=query,
+        fmode=[('fast', 1 if mode == 'fast' else 0), ('deep', 1 if mode == 'deep' else 0)],
+        results=results,
+        error=error,
+        **ctx,
+        **globalctx(app))
+
 '''
 @app.route('/idents')
 @cache.cached(timeout=300)
@@ -864,6 +898,9 @@ def create_flask_app():
         'CACHE_KEY_PREFIX': sphinx_app.config.osint_flask_cache_redis_prefix,
         'CACHE_DEFAULT_TIMEOUT': 60,
     })
+
+    if sphinx_app.config.osint_mesh_enabled:
+        register_mesh(app, sphinx_app.config)
 
     cascade_loader = CascadingTemplateLoader(sphinx_app.builder.theme.get_theme_dirs())
     app.jinja_loader = cascade_loader.get_loader()
