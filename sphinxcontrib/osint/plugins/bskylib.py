@@ -15,6 +15,7 @@ import os
 import io
 import time
 import warnings
+from types import SimpleNamespace
 from typing import Optional, Tuple, List
 # ~ import copy
 # ~ from collections import Counter, defaultdict
@@ -374,7 +375,9 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
         """
         if '-' in name:
             raise RuntimeError('Invalid character in name : %s'%name)
+        orgs = kwargs.pop('orgs', None)
         super().__init__(name, name, **kwargs)
+        self.orgs = self.split_orgs(orgs)
         self.parent = parent
         self.pager = pager
         self.embed_url = embed_url
@@ -423,31 +426,38 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
         og_description = self._get_og_tag_value(og_tags, 'og:description')
         return og_image, og_title, og_description
 
+    def _story_file(self, filename):
+        """Chemin du fichier ``filename``.json : le store s'il y est, sinon le cache."""
+        env = self.quest.sphinx_env
+        store = os.path.join(env.srcdir, env.config.osint_bsky_store, f"{filename}.json")
+        cache = os.path.join(env.srcdir, env.config.osint_bsky_cache, f"{filename}.json")
+        if os.path.isfile(store) is False:
+            return cache
+        if os.path.isfile(cache):
+            log.error('%s json has both cache and store files. Remove one of them' % (filename))
+        return store
+
     def json_file(self, url):
         hash_name = self._imp_base64.b64encode(url.encode())
 
         filename = self.name.replace('.', '_') + '_' + hash_name.decode()[:200]
-        path = os.path.join(self.quest.sphinx_env.srcdir, self.quest.sphinx_env.config.osint_bsky_store, f"{filename}.json")
-        if os.path.isfile(path) is False:
-            path = os.path.join(self.quest.sphinx_env.srcdir, self.quest.sphinx_env.config.osint_bsky_cache, f"{filename}.json")
-        elif os.path.isfile(path):
-            log.error('og_data json %s has both cache and store files. Remove one of them' % (filename))
-        return path
+        return self._story_file(filename)
 
     def json_publish(self):
-        filename = self.name.replace('.', '_') + '_published'
-        path = os.path.join(self.quest.sphinx_env.srcdir, self.quest.sphinx_env.config.osint_bsky_store, f"{filename}.json")
-        if os.path.isfile(path) is False:
-            path = os.path.join(self.quest.sphinx_env.srcdir, self.quest.sphinx_env.config.osint_bsky_cache, f"{filename}.json")
-        elif os.path.isfile(path):
-            log.error('Published data json %s has both cache and store files. Remove one of them' % (filename))
-        return path
+        return self._story_file(self.name.replace('.', '_') + '_published')
 
     def get_og_data(self, url: str, dryrun=False):
         """ """
         path = self.json_file(url)
 
-        if os.path.isfile(path) is False:
+        data = None
+        if os.path.isfile(path) is True:
+            with open(path, 'r') as f:
+                data = self._imp_json.load(f)
+            if data['img'] is None and data['title'] is None and data['description'] is None:
+                data = None
+
+        if data is None:
 
             og_image, og_title, og_description = self.get_og_tags(url)
 
@@ -470,13 +480,11 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                 'description': og_description,
                 'img': self._imp_base64.b64encode(img_data).decode() if img_data is not None else None,
             }
-            with open(path, 'w') as f:
-                 self._imp_json.dump(data, f, indent=2)
+            if img_data is not None or og_title is not None or og_description is not None:
+                with open(path, 'w') as f:
+                    self._imp_json.dump(data, f, indent=2)
 
             return img_data, og_title, og_description
-
-        with open(path, 'r') as f:
-             data = self._imp_json.load(f)
 
         return self._imp_base64.b64decode(data['img'].encode()) if data['img'] is not None else None, data['title'], data["description"]
 
@@ -495,15 +503,9 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
             return False
 
     def short_file(self):
-        filename = self.name.replace('.', '_') + '_shortener'
-        path = os.path.join(self.quest.sphinx_env.srcdir, self.quest.sphinx_env.config.osint_bsky_store, f"{filename}.json")
-        if os.path.isfile(path) is False:
-            path = os.path.join(self.quest.sphinx_env.srcdir, self.quest.sphinx_env.config.osint_bsky_cache, f"{filename}.json")
-        elif os.path.isfile(path):
-            log.error('shortener json %s has both cache and store files. Remove one of them' % (filename))
-        return path
+        return self._story_file(self.name.replace('.', '_') + '_shortener')
 
-    def short_url(self, url):
+    def short_url(self, url, dryrun=False):
         if self.shortener is False:
             return url
 
@@ -516,6 +518,10 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
 
         if url in data:
             return data[url][0]
+
+        if dryrun is True:
+            # un essai ne crée pas de lien
+            return url
 
         data[url] = self.get_shortener().shorten(url = url, log_stat = True)
 
@@ -562,7 +568,7 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                     if display_text != '':
                         text_builder.text(add_space)
                         add_space = ' '
-                    url = self.short_url(url)
+                    url = self.short_url(url, dryrun=dryrun)
                     text_builder.link(display_text, url)
                 elif group.kind == 'EXTURL':
                     role = OsintFutureRole(env, group.value, group.value, 'OsintExternalUrlRole')
@@ -571,7 +577,7 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                     if display_text != '':
                         text_builder.text(add_space)
                         add_space = ' '
-                    url = self.short_url(url)
+                    url = self.short_url(url, dryrun=dryrun)
                     text_builder.link(display_text, url)
                 elif group.kind == 'LINK':
                     role = OsintFutureRole(env, group.value, group.value, None)
@@ -579,7 +585,7 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                     if display_text != '':
                         text_builder.text(add_space)
                         add_space = ' '
-                    url = self.short_url(url)
+                    url = self.short_url(url, dryrun=dryrun)
                     text_builder.link(display_text, url)
                 elif group.kind == 'TAG':
                     text_builder.text(add_space)
@@ -604,7 +610,7 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
             display_text, url = get_external_src_data(env, role)
             img_data, title, description = self.get_og_data(url, dryrun=dryrun)
             thumb_blob = None
-            if img_data is not None:
+            if img_data is not None and dryrun is False:
                 thumb_blob = client.upload_blob(img_data).blob
 
             if description is None:
@@ -647,10 +653,13 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                         % (img, self.name, OSIntSource.prefix, OSIntTimeline.prefix, OSIntCarto.prefix))
                 with open(dataf,'rb') as ff:
                     img_data = ff.read()
-                uploaded_blob = client.upload_blob(img_data).blob
                 slang = self.detect_lang(alt)
                 if dlang != slang:
                     alt = self.translate(alt, slang, dlang)
+                if dryrun is True:
+                    images.append({'image': dataf, 'alt': alt})
+                    continue
+                uploaded_blob = client.upload_blob(img_data).blob
                 images.append(
                     self._imp_atproto.models.AppBskyEmbedImages.Image(
                         image=uploaded_blob,
@@ -658,9 +667,12 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                         aspect_ratio=self._imp_atproto.models.AppBskyEmbedDefs.AspectRatio(width=2, height=2),
                     )
                 )
-            embed = self._imp_atproto.models.AppBskyEmbedImages.Main(
-                images=images
-            )
+            if dryrun is True:
+                embed = {'images': images}
+            else:
+                embed = self._imp_atproto.models.AppBskyEmbedImages.Main(
+                    images=images
+                )
         else:
             embed = None
         if self.embed_video is not None:
@@ -714,6 +726,15 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                 ppager = story_tree['pager']
             else:
                 ppager = False
+            sent = done.get(story_tree['name'])
+            if sent is not None:
+                # déjà publié avant l'interruption : on enchaîne à la suite
+                story_tree.update(sent)
+                sref = strong_ref(sent['parent_cid'], sent['parent_uri'])
+                root_ref = strong_ref(sent['root_cid'], sent['root_uri'])
+                for story in story_tree['childs']:
+                    post(client, story, root_ref, sref, env, pager=pager, dryrun=dryrun)
+                return
             pstory, embed, video = self.quest.bskystories[story_tree['name']].to_atproto(env=env, pager=ppager, client=client, dryrun=dryrun)
             if dryrun is False:
                 if root_ref is None:
@@ -744,6 +765,8 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
                     story_tree['root'] = root_ref
                     story_tree['root_cid'] = root_ref.cid
                     story_tree['root_uri'] = root_ref.uri
+                # enregistré après chaque envoi, pour pouvoir reprendre
+                save(complete=False)
             else:
                 sref = None
                 text = pstory.build_text()
@@ -776,10 +799,43 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
             root_ref = reply_to.root
             parent_ref = reply_to.parent
 
+        path = self.json_publish()
+        previous = {}
+        if os.path.isfile(path):
+            try:
+                with open(path, 'r') as f:
+                    previous = self._imp_json.load(f)
+            except ValueError:
+                log.warning("Unreadable publication file %s", path)
+        interrupted = previous.get('complete') is False
+        done = {}
+        if interrupted and dryrun is False:
+            def collect(node):
+                if node.get('parent_uri'):
+                    done[node['name']] = {key: node[key] for key in
+                        ('parent_cid', 'parent_uri', 'root_cid', 'root_uri')}
+                for child in node.get('childs', []):
+                    collect(child)
+            collect(previous)
+            log.warning("Resuming the publication of %s : %s stories already posted (see %s)",
+                self.name, len(done), path)
+
+        def strong_ref(cid, uri):
+            return self._imp_atproto.models.create_strong_ref(SimpleNamespace(cid=cid, uri=uri))
+
+        def save(complete):
+            story['complete'] = complete
+            with open(path, 'w') as f:
+                self._imp_json.dump(story, f, indent=2, cls=self.JSONEncoder)
+
         post(client, story, root_ref, parent_ref, env, pager=pager, dryrun=dryrun)
 
-        with open(self.json_publish(), 'w') as f:
-             self._imp_json.dump(story, f, indent=2, cls=self.JSONEncoder)
+        # un essai n'efface pas la trace des messages réellement envoyés
+        if dryrun is False:
+            save(complete=True)
+        elif not previous.get('parent_uri'):
+            with open(path, 'w') as f:
+                self._imp_json.dump(story, f, indent=2, cls=self.JSONEncoder)
 
         return story
 
@@ -821,6 +877,10 @@ class OSIntBSkyPost(OSIntItem, BSkyInterface):
     default_fillcolor = None
     default_color = None
 
+    def __init__(self, name, label, orgs=None, **kwargs):
+        super().__init__(name, label, **kwargs)
+        self.orgs = self.split_orgs(orgs)
+
     @classmethod
     def get_thread(cls, url, user=None, apikey=None):
         """
@@ -848,7 +908,7 @@ class OSIntBSkyPost(OSIntItem, BSkyInterface):
                     if sth.post.author.did == did :
                         text += '\n' + sth.post.record.text
                         return get_following_text(sth, did, text)
-                return text
+            return text
 
         result = {
             "display_name": thread.post.author.display_name,
@@ -895,9 +955,17 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
     @property
     def cats(self):
         """Get the cats of the ident"""
-        if self._cats == [] and self.orgs != []:
+        if self._cats == [] and self.orgs != [] and self.orgs[0] in self.quest.orgs:
             self._cats = self.quest.orgs[self.orgs[0]].cats
         return self._cats
+
+    @staticmethod
+    def _ai_result(value):
+        """Le classifieur renvoie une liste (un élément par texte) : on garde
+        le dictionnaire, y compris pour les fichiers déjà enregistrés."""
+        if isinstance(value, list) and value:
+            value = value[0]
+        return value if isinstance(value, dict) else None
 
     @classmethod
     def analyse_one(cls, data, key, classifier, spell, bsky_lang):
@@ -917,7 +985,7 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
         if 'text' in data['feeds'][key] and data['feeds'][key]['text'] is not None and \
           'ai_result' not in data['feeds'][key]:
             if len(data['feeds'][key]['text']) > cls.min_text_for_ai:
-                result = classifier(data['feeds'][key]['text'])
+                result = cls._ai_result(classifier(data['feeds'][key]['text']))
             else:
                 result = {
                     'label': 'Too short',
@@ -925,7 +993,7 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
                 }
             data['feeds'][key]['ai_result'] = result
 
-        if 'text' in data['feeds'][key] and data['feeds'][key]['text'] is not None and \
+        if spell is not None and data['feeds'][key].get('text') is not None and \
                 'spell' not in data['feeds'][key]:
             data['feeds'][key]['spell'] = []
             try:
@@ -979,7 +1047,8 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
             did = cls.name
         path, data = cls.load_json(did=did, osint_bsky_store=osint_bsky_store, osint_bsky_cache=osint_bsky_cache)
         bsky_lang = cls.get_config('osint_text_translate', osint_text_translate)
-        spell = cls._imp_spellchecker.SpellChecker(language=bsky_lang)
+        # sans langue, pas de dictionnaire : l'orthographe n'est pas vérifiée
+        spell = cls._imp_spellchecker.SpellChecker(language=bsky_lang) if bsky_lang else None
         # ~ rouge = cls._imp_rouge.Rouge()
         # ~ tool = cls._imp_language_tool_python.LanguageTool('%s-%s' % (bsky_lang, bsky_lang.upper()))
         # ~ bsky_ai = cls.get_config('osint_bsky_ai', osint_bsky_ai)
@@ -1048,7 +1117,7 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
         response_times = []
 
         for post in data['feeds'].values():
-            ai_result = post.get('ai_result')
+            ai_result = cls._ai_result(post.get('ai_result'))
             if isinstance(ai_result, dict) and 'label' in ai_result:
                 ai_labels[ai_result['label']] += 1
                 if ai_result['label'] == 'Too short':
@@ -1197,8 +1266,11 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
 
         results = []
         for name, other in quest.bskyprofiles.items():
-            other_did = other.name
-            if other_did == did:
+            # un profil déclaré s'appelle bskyprofile.<nom> : son did est donné
+            # par :did:, à défaut par son nom
+            other_did = cls.normalize_did(getattr(other, 'plugins_data', {}).get('did')
+                or other.name.removeprefix(f'{cls.prefix}.'))
+            if other_did == cls.normalize_did(did):
                 continue
             try:
                 _, odata = cls.load_json(did=other_did, osint_bsky_store=osint_bsky_store,
@@ -1440,7 +1512,7 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
                 except Exception:
                     log.exception("Entity extraction failed for a post of %s", did)
 
-            ai_result = post.get('ai_result')
+            ai_result = cls._ai_result(post.get('ai_result'))
             if isinstance(ai_result, dict) and 'label' in ai_result:
                 ai_labels[ai_result['label']] += 1
                 if isinstance(ai_result.get('score'), (int, float)):

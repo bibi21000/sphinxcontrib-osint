@@ -201,8 +201,8 @@ def profile(common, did, feed_filter, top_words, swearwords, entities, rhythm, t
 
     did = OSIntBSkyProfile.normalize_did(did)
 
-    store = os.path.join(common.docdir, app.config.osint_bsky_store)
-    cache = os.path.join(common.docdir, app.config.osint_bsky_cache)
+    store = os.path.join(sourcedir, app.config.osint_bsky_store)
+    cache = os.path.join(sourcedir, app.config.osint_bsky_cache)
 
     profile = OSIntBSkyProfile(did,did, quest=data)
     diff = profile.update(
@@ -280,8 +280,8 @@ def analyse_account(common, did, top_words, swearwords, entities, rhythm, toxici
     profile = OSIntBSkyProfile(did, did, quest=data)
     analysis = profile.analyse_account(
         did=did,
-        osint_bsky_store=os.path.join(common.docdir, app.config.osint_bsky_store),
-        osint_bsky_cache=os.path.join(common.docdir, app.config.osint_bsky_cache),
+        osint_bsky_store=os.path.join(sourcedir, app.config.osint_bsky_store),
+        osint_bsky_cache=os.path.join(sourcedir, app.config.osint_bsky_cache),
         osint_bsky_swearwords=(list(swearwords) if swearwords else app.config.osint_bsky_swearwords),
         top_words=top_words if top_words is not None else app.config.osint_bsky_top_words,
         include_entities=entities,
@@ -356,8 +356,10 @@ def story_og(common, story, img, title, desc):
     display_text, url = get_external_src_data(app.env, role)
 
     path = bskystory.json_file(url)
-    with open(path, 'r') as f:
-         data = json.load(f)
+    data = {'title': None, 'description': None, 'img': None}
+    if os.path.isfile(path):
+        with open(path, 'r') as f:
+            data = json.load(f)
 
     if img is not None:
         import base64

@@ -110,8 +110,8 @@ class BSky(PluginDirective):
             return env.domains['osint'].quest.bskystories[target]
         if osinttyp == 'bskyprofile':
             return env.domains['osint'].quest.bskyprofiles[target]
-        if osinttyp == 'bskybskypost':
-            return env.domains['osint'].quest.bskybskyposts[target]
+        if osinttyp == 'bskypost':
+            return env.domains['osint'].quest.bskyposts[target]
         return None
 
     def process_link(self, xref, env, osinttyp, target):
@@ -151,6 +151,11 @@ class BSky(PluginDirective):
                     ret.append(domain.quest.bskyposts[i].idx_entry)
                 except Exception as e:
                     logger.warning(__("Can't get_get_bskyposts : %s"), str(e))
+            for i in domain.quest.get_bskyprofiles(orgs=orgs, idents=idents, cats=cats, countries=countries):
+                try:
+                    ret.append(domain.quest.bskyprofiles[i].idx_entry)
+                except Exception as e:
+                    logger.warning(__("Can't get_get_bskyprofiles : %s"), str(e))
             for i in domain.quest.get_bskystories(orgs=orgs, idents=idents, cats=cats, countries=countries):
                 try:
                     ret.append(domain.quest.bskystories[i].idx_entry)
@@ -197,6 +202,7 @@ class BSky(PluginDirective):
             name = f'{prefix}.{signature}'
             logger.debug("add_bkysprofile %s", name)
             anchor = f'{prefix}--{signature}'
+            options.pop('label', None)
             entry = (name, signature, prefix, domain.env.docname, anchor, 0)
             try:
                 domain.quest.add_bskyprofile(name, label, idx_entry=entry, docname=node['docname'], **options)
@@ -209,35 +215,30 @@ class BSky(PluginDirective):
         """Resolve reference for index"""
         def resolve_xref_bsky(domain, env, osinttyp, target):
             logger.debug("match type %s,%s", osinttyp, target)
-            if osinttyp == 'bskypost':
-                match = [(docname, anchor)
-                         for name, sig, typ, docname, anchor, prio
-                         in env.get_domain("osint").get_entries_bskyposts() if sig == target]
-                return match
-            elif osinttyp == 'bskyprofile':
-                match = [(docname, anchor)
-                         for name, sig, typ, docname, anchor, prio
-                         in env.get_domain("osint").get_entries_bskyprofiles() if sig == target]
-                return match
-            elif osinttyp == 'bskystory':
-                match = [(docname, anchor)
-                         for name, sig, typ, docname, anchor, prio
-                         in env.get_domain("osint").get_entries_bskystorys() if sig == target]
-                return match
-            return []
+            quest = env.get_domain("osint").quest
+            items = {'bskypost': quest.bskyposts, 'bskyprofile': quest.bskyprofiles,
+                'bskystory': quest.bskystories}.get(osinttyp, {})
+            item = items.get(f'{osinttyp}.{target}', items.get(target))
+            if item is None or item.idx_entry is None:
+                return []
+            return [(item.idx_entry[3], item.idx_entry[4])]
         domain.resolve_xref_bsky = resolve_xref_bsky
 
     @classmethod
     def extend_processor(cls, processor):
 
-        global make_links_bskypost
-        def make_links_bskypost(processor, docname):
+        global make_links_bsky
+        def make_links_bsky(processor, docname):
             """Generate the links for report"""
-            processor.make_links(docname, OSIntBSkyPost, processor.domain.quest.bskyposts)
-        processor.make_links_bskypost = make_links_bskypost
+            quest = processor.domain.quest
+            for cls_item, items in ((OSIntBSkyPost, quest.bskyposts),
+                    (OSIntBSkyProfile, quest.bskyprofiles),
+                    (OSIntBSkyStory, quest.bskystories)):
+                processor.make_links(docname, cls_item, items)
+        processor.make_links_bsky = make_links_bsky
 
-        global report_table_bskypost
-        def report_table_bskypost(processor, doctree, docname, table_node):
+        global report_table_bsky
+        def report_table_bsky(processor, doctree, docname, table_node):
             """Generate the table for report"""
 
             table = nodes.table()
@@ -287,7 +288,13 @@ class BSky(PluginDirective):
 
             tbody = nodes.tbody()
             tgroup += tbody
-            for key in processor.domain.quest.bskyposts:
+            report = processor.domain.quest.reports.get(f"report.{table_node['osint_name']}")
+            keys = [] if report is None else processor.domain.quest.get_bskyposts(
+                orgs=report.orgs, idents=report.idents, cats=report.cats,
+                countries=report.countries)
+            if report is None:
+                logger.error(__("Unknown report %s"), table_node['osint_name'])
+            for key in keys:
                 try:
                     row = nodes.row()
                     tbody += row
@@ -298,7 +305,8 @@ class BSky(PluginDirective):
                     index_id = f"{table_node['osint_name']}-{processor.domain.quest.bskyposts[key].name}"
                     target = nodes.target('', '', ids=[index_id])
                     para += target
-                    para += processor.domain.quest.bskyposts[key].ref_entry
+                    post = processor.domain.quest.bskyposts[key]
+                    para += post.ref_entry if post.ref_entry is not None else nodes.Text(post.slabel)
                     quote_entry += para
                     row += quote_entry
 
@@ -325,10 +333,10 @@ class BSky(PluginDirective):
                     logger.exception(__("Exception"))
 
             return table
-        processor.report_table_bskypost = report_table_bskypost
+        processor.report_table_bsky = report_table_bsky
 
-        global report_head_bskypost
-        def report_head_bskypost(processor, doctree, docname, node):
+        global report_head_bsky
+        def report_head_bsky(processor, doctree, docname, node):
             """Link in head in report"""
             linktext = nodes.Text('BSky')
             reference = nodes.reference('', '', linktext, internal=True)
@@ -338,7 +346,7 @@ class BSky(PluginDirective):
             except NoUri:
                 pass
             return reference
-        processor.report_head_bskypost = report_head_bskypost
+        processor.report_head_bsky = report_head_bsky
 
         global process_bsky
         def process_bsky(processor, doctree: nodes.document, docname: str, domain):
@@ -353,8 +361,8 @@ class BSky(PluginDirective):
             logger.debug("process_bsky")
         processor.process_bsky = process_bsky
 
-        global csv_item_bskypost
-        def csv_item_bskypost(processor, node, docname, bullet_list):
+        global csv_item_bsky
+        def csv_item_bsky(processor, node, docname, bullet_list):
             """Add a new file in csv report"""
             from ..osintlib import OSIntCsv
             ocsv = processor.domain.quest.csvs[f'{OSIntCsv.prefix}.{node["osint_name"]}']
@@ -362,30 +370,30 @@ class BSky(PluginDirective):
             with open(bskypost_file, 'w') as csvfile:
                 spamwriter = cls._imp_csv.writer(csvfile, quoting=cls._imp_csv.QUOTE_ALL)
                 header = ['name', 'label', 'description', 'content', 'cats', 'country']
-                if ocsv.with_json is True:
+                if ocsv.with_json:
                     header = header + ['json']
                 spamwriter.writerow(header)
                 dbskyposts = processor.domain.quest.get_bskyposts(orgs=ocsv.orgs, cats=ocsv.cats, countries=ocsv.countries)
                 for bskypost in dbskyposts:
                     dbskypost = processor.domain.quest.bskyposts[bskypost]
                     row = [dbskypost.name, dbskypost.label, dbskypost.description,
-                           dbskypost.content, ','.join(dbskypost.cats), dbskypost.country
+                           '\n'.join(dbskypost.content), ','.join(dbskypost.cats), dbskypost.country
                     ]
                     if ocsv.with_json:
-                        try:
-                            stats = dbskypost.analyse()
-                            with open(stats[1], 'r') as f:
-                                result = f.read()
-                        except Exception:
-                            logger.exception("error in bskypost %s"%dbskypost.name)
-                            result = 'ERROR'
-                        row.append(result)
+                        row.append(cls._imp_json.dumps({
+                            'name': dbskypost.name,
+                            'label': dbskypost.label,
+                            'description': dbskypost.description,
+                            'content': list(dbskypost.content),
+                            'cats': dbskypost.cats,
+                            'country': dbskypost.country,
+                        }, ensure_ascii=False))
 
                     spamwriter.writerow(row)
 
             processor.csv_item(docname, bullet_list, 'BSky', bskypost_file)
             return bskypost_file
-        processor.csv_item_bskypost = csv_item_bskypost
+        processor.csv_item_bsky = csv_item_bsky
 
     @classmethod
     def extend_quest(cls, quest):
@@ -732,6 +740,7 @@ class DirectiveBSkyPost(BaseAdmonition, SphinxDirective):
 
         if 'label' not in self.options:
             logger.error(__(":label: not found"), location=bskypost)
+            self.options['label'] = ioptions['label'] = name
         label = self.options['label']
         if isinstance(bskypost, nodes.system_message):
             return [bskypost]
@@ -785,6 +794,7 @@ class DirectiveBSkyProfile(BaseAdmonition, SphinxDirective):
         'link-json': directives.unchanged,
         'source': directives.unchanged,
         'cats': directives.unchanged,
+        'did': directives.unchanged_required,
     } | option_filters | option_main
 
     def run(self) -> list[Node]:
@@ -799,6 +809,7 @@ class DirectiveBSkyProfile(BaseAdmonition, SphinxDirective):
 
         if 'label' not in self.options:
             logger.error(__(":label: not found"), location=bskyprofile)
+            self.options['label'] = ioptions['label'] = name
         label = self.options['label']
         if isinstance(bskyprofile, nodes.system_message):
             return [bskyprofile]

@@ -551,11 +551,12 @@ class OSIntBase():
         if hasattr(cls, key) is False:
             raise RuntimeError("Can't find %s attribute in class %s" % (key, cls.__name__))
 
-        if getattr(cls, key) is None:
-            if value is None:
-                setattr(cls, key, getattr(cls.env.config, key))
-            else:
-                setattr(cls, key, value)
+        # une valeur donnée l'emporte toujours, sans être mémorisée
+        if value is not None:
+            return value
+        env = getattr(cls, 'env', None)
+        if getattr(cls, key) is None and env is not None:
+            setattr(cls, key, getattr(env.config, key))
         return getattr(cls, key)
 
 
