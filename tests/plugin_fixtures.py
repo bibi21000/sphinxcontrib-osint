@@ -20,6 +20,9 @@ Elles sont enregistrées par ``conftest.py`` (``pytest_plugins``).
 ``offline_whois``
     Faux module ``whois`` : réponses définies par le test.
 
+``offline_bsky``
+    Faux Bluesky et bibliothèques d'analyse (voir ``bsky_fakes.py``).
+
 ``fake_openwebui``
     Open WebUI simulé en mémoire (voir ``fake_openwebui.py``).
 
@@ -253,6 +256,55 @@ def offline_whois(replace_lazy):
 
 
 @pytest.fixture
+def offline_bsky(monkeypatch, replace_lazy):
+    """Bluesky sans réseau, et analyses sans modèle ni téléchargement."""
+    pytest.importorskip('textparser')
+    pytest.importorskip('dateutil')
+    from types import SimpleNamespace as NS
+
+    import bsky_fakes as fakes
+    from sphinxcontrib.osint.interfaces import NltkInterface
+    from sphinxcontrib.osint.plugins import bskylib
+
+    network = fakes.FakeBluesky()
+    classes = (bskylib.BSkyInterface, bskylib.OSIntBSkyStory,
+        bskylib.OSIntBSkyProfile, bskylib.OSIntBSkyPost)
+    libraries = {
+        '_imp_atproto': network.atproto(),
+        '_imp_better_profanity': NS(Profanity=fakes.Profanity),
+        '_imp_transformers': NS(pipeline=lambda task, **k: fakes.classifier),
+        '_imp_spellchecker': NS(SpellChecker=fakes.SpellChecker),
+        '_imp_language_tool_python': NS(LanguageTool=lambda lang: NS(check=lambda text: [])),
+        '_imp_gdshortener': NS(ISGDShortener=lambda: NS(
+            shorten=lambda url, log_stat: (f'https://is.gd/{len(url)}', f'{url}/stats'))),
+        '_imp_langdetect': NS(detect=lambda text: 'fr' if 'bonjour' in text.lower() else 'en',
+            lang_detect_exception=NS(LangDetectException=fakes.LangDetectException)),
+        '_imp_translators': NS(translate_text=lambda text, **k:
+            f"[{k['to_language']}] {text}"),
+        **fakes.nltk_modules(),
+    }
+    for cls in classes:
+        for name, value in libraries.items():
+            replace_lazy(cls, name, value)
+    monkeypatch.setattr(bskylib.BSkyInterface, 'bsky_tools', {})
+    monkeypatch.setattr(NltkInterface, '_setup_nltk', True)
+
+    def forget_config():
+        # get_config mémorise les valeurs sur la classe qui les demande
+        for cls in classes:
+            for name in [n for n in cls.__dict__ if n.startswith('osint_')]:
+                if cls is bskylib.BSkyInterface:
+                    setattr(cls, name, None)
+                else:
+                    delattr(cls, name)
+
+    forget_config()
+    network.forget_config = forget_config
+    yield network
+    forget_config()
+
+
+@pytest.fixture
 def plot_spy(monkeypatch):
     """Capture les appels de dessin, qui sont ensuite réellement exécutés."""
     import matplotlib
@@ -352,7 +404,7 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
         ``roots/osint_plugins``).
     :param plugins: noms des plugins à activer. Avec le projet de référence,
         carto et timeline le sont toujours (il utilise leurs directives).
-        Pour carto, youtube, whois et webui, la fixture simulant le
+        Pour carto, youtube, whois, bsky et webui, la fixture simulant le
         réseau est activée automatiquement.
     :param files: autres documents, ``{nom: contenu}``.
     :param chdir: se placer dans le dossier source, comme ``make html``.
@@ -368,6 +420,8 @@ def build_osint(request, tmp_path, monkeypatch, plugin_state):
             request.getfixturevalue('offline_youtube')
         if 'whois' in plugins:
             request.getfixturevalue('offline_whois')
+        if 'bsky' in plugins:
+            request.getfixturevalue('offline_bsky')
         if 'webui' in plugins:
             request.getfixturevalue('fake_openwebui')
         result = OSIntBuild(tmp_path, plugins, builder, conf, parallel)
