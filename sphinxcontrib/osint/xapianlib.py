@@ -719,7 +719,9 @@ class XapianIndexer:
             indexed_count = 0
             error_count = 0
 
-            sources = quest.get_sources()
+            # toutes les sources, y compris celles qu'aucun objet ne cite
+            # (quest.get_sources() ne renvoie que les sources citées)
+            sources = list(quest.sources)
             orgs = quest.get_orgs()
             idents = quest.get_idents()
             events = quest.get_events()
@@ -790,7 +792,7 @@ class XapianIndexer:
                     doc.add_value(self.SLOT_CATS, ','.join(obj_country.cats))
                     doc.add_value(self.SLOT_ALTLABELS, altlabels_value)
                     doc.add_value(self.SLOT_CONTENT, ' '.join(obj_country.content))
-                    doc.add_value(self.SLOT_COUNTRY, obj_country.country)
+                    doc.add_value(self.SLOT_COUNTRY, obj_country.country or '')
                     doc.add_value(self.SLOT_NAME, name)
                     doc.add_value(self.SLOT_HASH, entity_hash)
 
@@ -863,7 +865,7 @@ class XapianIndexer:
                     doc.add_value(self.SLOT_CATS, ','.join(obj_city.cats))
                     doc.add_value(self.SLOT_ALTLABELS, altlabels_value)
                     doc.add_value(self.SLOT_CONTENT, ' '.join(obj_city.content))
-                    doc.add_value(self.SLOT_COUNTRY, obj_city.country)
+                    doc.add_value(self.SLOT_COUNTRY, obj_city.country or '')
                     doc.add_value(self.SLOT_NAME, name)
                     doc.add_value(self.SLOT_HASH, entity_hash)
 
@@ -936,7 +938,7 @@ class XapianIndexer:
                     doc.add_value(self.SLOT_CATS, ','.join(obj_org.cats))
                     doc.add_value(self.SLOT_ALTLABELS, altlabels_value)
                     doc.add_value(self.SLOT_CONTENT, ' '.join(obj_org.content))
-                    doc.add_value(self.SLOT_COUNTRY, obj_org.country)
+                    doc.add_value(self.SLOT_COUNTRY, obj_org.country or '')
                     doc.add_value(self.SLOT_NAME, name)
                     doc.add_value(self.SLOT_HASH, entity_hash)
 
@@ -1006,7 +1008,7 @@ class XapianIndexer:
                     doc.add_value(self.SLOT_CATS, ','.join(obj_ident.cats))
                     doc.add_value(self.SLOT_ALTLABELS, altlabels_value)
                     doc.add_value(self.SLOT_CONTENT, ' '.join(obj_ident.content))
-                    doc.add_value(self.SLOT_COUNTRY, obj_ident.country)
+                    doc.add_value(self.SLOT_COUNTRY, obj_ident.country or '')
                     doc.add_value(self.SLOT_NAME, name)
                     doc.add_value(self.SLOT_HASH, entity_hash)
 
@@ -1077,7 +1079,7 @@ class XapianIndexer:
                     doc.add_value(self.SLOT_TYPE, obj_event.prefix + 's')
                     doc.add_value(self.SLOT_CATS, ','.join(obj_event.cats))
                     doc.add_value(self.SLOT_CONTENT, ' '.join(obj_event.content))
-                    doc.add_value(self.SLOT_COUNTRY, obj_event.country)
+                    doc.add_value(self.SLOT_COUNTRY, obj_event.country or '')
                     if obj_event.begin is not None:
                         doc.add_value(self.SLOT_BEGIN, obj_event.begin.isoformat())
                     doc.add_value(self.SLOT_NAME, name)
@@ -1148,7 +1150,7 @@ class XapianIndexer:
                     doc.add_value(self.SLOT_TYPE, obj_source.prefix + 's')
                     doc.add_value(self.SLOT_CATS, ','.join(obj_source.cats))
                     doc.add_value(self.SLOT_CONTENT, ' '.join(obj_source.content))
-                    doc.add_value(self.SLOT_COUNTRY, obj_source.country)
+                    doc.add_value(self.SLOT_COUNTRY, obj_source.country or '')
                     doc.add_value(self.SLOT_NAME, name)
                     doc.add_value(self.SLOT_HASH, entity_hash)
 
@@ -2396,7 +2398,7 @@ class XapianIndexer:
                 result['context'] = snippeter.snippet(
                     result['data'], snippet_length, stemmer, snippet_flags,
                     hi_start, hi_end, '...'
-                )
+                ).decode('utf-8', errors='replace')
             except AttributeError:
                 # Repli sur l'ancienne implémentation si jamais la lib
                 # Xapian liée est antérieure à 1.4.6 (pas de MSet.snippet).
@@ -2733,10 +2735,8 @@ def add_sidebar_html(app):
         if not hasattr(app.config, 'html_sidebars'):
             app.config.html_sidebars = {}
 
-        if '**' not in app.config.html_sidebars:
-            app.config.html_sidebars = {
-                '**': ['localtoc.html', 'relations.html', 'sourcelink.html', 'searchbox.html']
-            }
+        app.config.html_sidebars.setdefault(
+            '**', ['localtoc.html', 'relations.html', 'sourcelink.html', 'searchbox.html'])
 
         if app.config.osint_jssearch_enabled is False and \
           'searchbox.html' in app.config.html_sidebars['**']:

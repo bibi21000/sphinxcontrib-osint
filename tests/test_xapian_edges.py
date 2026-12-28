@@ -103,9 +103,8 @@ def test_analyse_adds_labels(quest_index):
     # s1 est la source d'ACME : les noms cités dans son analyse la retrouvent
     for word in ('Roberto', 'France', 'Paris'):
         assert 'acme' in idx.names(word, expand=False), word
-    # les références inconnues ne font pas échouer la source : la seule
-    # erreur est le pays (défaut connu, cf. test_country_is_indexed)
-    assert 'Index terminated: 6 entries added, 1 errors' in '\n'.join(idx.messages)
+    # les références inconnues ne font pas échouer l'indexation
+    assert 'errors (previous' not in '\n'.join(idx.messages)
 
 
 @pytest.mark.parametrize('folder', ['text', 'analyse'])
@@ -156,10 +155,8 @@ def test_altlabels_are_deduplicated():
 
 # -- passes d'indexation ------------------------------------------------------
 
-# Un pays n'accepte pas :country: et n'est donc jamais indexé (défaut connu).
-# Le champ est renseigné à la main pour exercer le reste de son indexation.
-# Un ident homonyme d'une org la remplace : la source de l'org n'est alors pas
-# détachée et passe par la boucle des sources restantes.
+# Un ident homonyme d'une org la remplace : la source de l'org passe alors par
+# la boucle des sources restantes.
 HOMONYM = """
 .. osint:ident:: acme
    :label: ACME personne
@@ -168,15 +165,13 @@ HOMONYM = """
 
 
 def country_index(quest_index):
-    rst = RST.replace(':label: Source une\n', ''':label: Source une
+    rst = RST.replace(':label: Source une\n', """:label: Source une
    :description: Orpheline
    :cats: gamma
    :country: FR
-''')
+""")
     idx = quest_index(rst + COUNTRY + HOMONYM, index=False)
-    country = idx.quest.countries['country.FR']
-    country._country = 'FR'
-    country.description = 'Hexagone'
+    idx.quest.countries['country.FR'].description = 'Hexagone'
     idx.quest.cities['city.paris'].description = 'Capitale'
     idx.run()
     return idx
@@ -187,7 +182,7 @@ def test_country_and_city_descriptions(quest_index):
     assert idx.names('hexagone') == ['FR']
     assert idx.names('capitale') == ['paris']
     assert idx.names('orpheline') == ['s1']
-    assert idx.names('hexagone', countries='FR', types='countrys', cats='country') == ['FR']
+    assert idx.names('hexagone', types='countrys', cats='country') == ['FR']
 
 
 def test_unchanged_entries_are_skipped(quest_index):
@@ -543,6 +538,15 @@ def test_sidebar_keeps_or_removes_js_search(tmp_path, jssearch):
     assert ('searchbox.html' in app.config.html_sidebars['**']) is jssearch
 
 
+@pytest.mark.parametrize('sidebars', [
+    {'index': ['a.html']}, {'**': ['b.html'], 'index': ['a.html']}])
+def test_sidebar_keeps_user_entries(tmp_path, sidebars):
+    app = sphinx_app(tmp_path, html_sidebars=dict(sidebars))
+    xapianlib.add_sidebar_html(app)
+    assert app.config.html_sidebars['index'] == ['a.html']
+    assert app.config.html_sidebars['**'][-1] == 'searchadvbox.html'
+
+
 def test_sidebar_disabled(tmp_path):
     app = sphinx_app(tmp_path, osint_xapian_sidebar_enabled=False)
     xapianlib.add_sidebar_html(app)
@@ -554,3 +558,21 @@ def test_app_config_connects_both_hooks():
     xapianlib.xapian_app_config(SimpleNamespace(connect=lambda *args: hooks.append(args)))
     assert hooks == [('builder-inited', xapianlib.add_sidebar_html),
                      ('builder-inited', xapianlib.add_sidebar_css)]
+
+
+# -- sources orphelines -------------------------------------------------------
+
+ORPHAN = """
+.. osint:source:: libre
+   :label: Source libre
+   :url: http://example.com/orpheline
+"""
+
+
+def test_orphan_source_is_indexed_then_purged(quest_index):
+    idx = quest_index(RST + ORPHAN)
+    assert idx.names('libre') == ['libre']
+    assert 'Index terminated: 0 entries added' in idx.run()
+    del idx.quest.sources['source.libre']
+    assert 'Purged 1 stale entries' in idx.run()
+    assert idx.names('libre') == []

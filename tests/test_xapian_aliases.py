@@ -133,7 +133,7 @@ def test_source_text_is_reached(quest_index):
     found = idx.indexer.search('Sergey Ivanovich Kislyak', load_json=True,
         highlighted=HIGHLIGHT, distance=200)['results']
     context = next(r['context'] for r in found if r['name'] == 'journal')
-    text = context.decode().replace('</span>', '')
+    text = context.replace('</span>', '')
     text = text.replace('<span class="highlighted">', '[')
     assert '[Sergueï [Kisliak aussi' in text and '[Boshirov' not in text
 

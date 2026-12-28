@@ -280,8 +280,6 @@ def test_youtube_channel(quest_index):
 
 # --- Défauts connus -----------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="la directive country n'accepte pas "
-    ":country: et add_value() reçoit None : aucun pays n'est indexé")
 def test_country_is_indexed(quest_index):
     assert quest_index(RST + COUNTRY).names('France') == ['FR']
 
@@ -292,15 +290,11 @@ def test_accented_metadata(quest_index, field):
     assert idx.names('Résumé') == ['acme']
 
 
-@pytest.mark.xfail(strict=True, reason="add_value() reçoit None : l'objet "
-    "sans :country: n'est jamais indexé")
 def test_object_without_country(quest_index):
     idx = quest_index(RST + COUNTRYLESS)
     assert idx.names('Sans pays') == ['nulle']
 
 
-@pytest.mark.xfail(strict=True, reason="snippet() renvoie des bytes : la page "
-    "affiche b'...' et des séquences \\xc3\\xa9")
 def test_context_is_text(quest_index):
     idx = quest_index(texts={'s1': {'text': 'réunion à quai'}})
     item = idx.indexer.search('quai', load_json=True, highlighted=HIGHLIGHT)['results'][0]

@@ -77,7 +77,6 @@ def mesh(site, lang):
 
 # --- Défauts connus -----------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="snippet() renvoie des bytes")
 def test_search_page_snippet_is_readable(site):
     page = search(site, 'q=quai')
     assert "b'" not in page.split('class="context">')[1].split('</p>')[0]
