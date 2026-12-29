@@ -166,7 +166,6 @@ def test_repair_lost_documents(project, monkeypatch, build):
 
 # --- Défauts connus -----------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="language.name alors que language vaut None")
 @pytest.mark.parametrize('command', [('build',), ('search', 'paris')])
 def test_without_translate_language(project, command):
     project.ok('build')

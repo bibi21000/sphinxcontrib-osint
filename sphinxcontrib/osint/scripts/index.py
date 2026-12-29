@@ -35,7 +35,8 @@ def _run_build(common):
 
     data = load_quest(builddir)
 
-    indexer = XapianIndexer(os.path.join(builddir,'xapian'), language=language.name, app=app, config=app.config)
+    indexer = XapianIndexer(os.path.join(builddir,'xapian'),
+        language=language.name if language else None, app=app, config=app.config)
     # ~ indexer.index_directory(os.path.join(builddir,'html'))
     indexer.index_quest(data)
 
@@ -85,7 +86,7 @@ def build(common):
 @click.option('--countries', default=None, help="Countries of data to search separated by commas")
 @click.option('--expand/--no-expand', default=True,
               help="Extend a known name to all its alternative labels (default: yes)")
-@click.argument('query', default=None)
+@click.argument('query', required=False)
 @click.pass_obj
 def search(common, fuzzy, threshold, sort, offset, limit, home, types, cats, countries, expand, query):
     """Search"""
@@ -116,7 +117,8 @@ def search(common, fuzzy, threshold, sort, offset, limit, home, types, cats, cou
         else:
             language = pycountry.languages.get(alpha_2=app.config.osint_text_translate)
 
-        indexer = XapianIndexer(os.path.join(builddir,'xapian'), language=language.name, config=app.config)
+        indexer = XapianIndexer(os.path.join(builddir,'xapian'),
+            language=language.name if language else None, config=app.config)
 
         results = indexer.search(query,
             use_fuzzy=fuzzy, fuzzy_threshold=threshold,

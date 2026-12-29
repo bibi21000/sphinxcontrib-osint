@@ -537,7 +537,8 @@ def contradictions(input_file, output, backend, model, host, docdir, max_posts):
             )
             results.append({"text1": text1, "text2": text2, "contradiction": score})
 
-    out_df = pd.DataFrame(results).sort_values("contradiction", ascending=False)
+    columns = ["text1", "text2", "contradiction"]
+    out_df = pd.DataFrame(results, columns=columns).sort_values("contradiction", ascending=False)
     out_df.to_csv(output, index=False)
     click.echo(f"Résultats enregistrés dans {output}")
 

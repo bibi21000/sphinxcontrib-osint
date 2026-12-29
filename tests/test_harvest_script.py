@@ -452,8 +452,6 @@ def test_file_command(commands, tmp_path):
     assert '.. osint:event::' in out.read_text()
 
 
-@pytest.mark.xfail(strict=True, reason="--delay est déclaré type=int : la valeur "
-    "par défaut 0.5 devient 0, aucune pause entre deux téléchargements")
 def test_default_delay(commands, tmp_path, isolated):
     path = tmp_path / 'urls'
     path.write_text('http://a.fr/1\n')

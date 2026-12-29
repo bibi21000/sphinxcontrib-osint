@@ -244,8 +244,6 @@ def test_contradictions_are_limited_and_sorted(server):
     assert len(pd.read_csv('c.csv')) == 3
 
 
-@pytest.mark.xfail(strict=True, reason="moins de deux posts : sort_values() sur un "
-    "tableau sans colonnes lève KeyError")
 def test_contradictions_with_one_post(server):
     pd.DataFrame({'text': ['seul']}).to_csv('a.csv', index=False)
     run('contradictions', '-i', 'a.csv')

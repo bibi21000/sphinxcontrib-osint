@@ -120,7 +120,6 @@ def integrity(common, remove, remove_orphans, orphan_types, remove_duplicates, k
     text_cache_bad_size = []
     text_store_bad_size = []
     if app.config.osint_text_enabled is True:
-        import json
         import langdetect
         dlang = app.config.osint_text_translate
         bad_text_size = 20
@@ -185,7 +184,7 @@ def integrity(common, remove, remove_orphans, orphan_types, remove_duplicates, k
                             ret['text']["bad_translation"]["store"][name] = {'lang': tlang, 'file': store_file}
             elif name in text_cache_list:
                 text_cache_list.remove(name)
-                if name not in ret['text']["bad"]["store"]:
+                if name not in ret['text']["bad"]["cache"]:
                     cache_file = os.path.join(common.docdir, app.config.osint_text_cache,name)
                     with open(cache_file, "r") as f:
                         datajson = json.load(f)
@@ -349,7 +348,7 @@ def integrity(common, remove, remove_orphans, orphan_types, remove_duplicates, k
                 for dup in ret['pdf']["duplicates"]:
                     store_path, cache_path = dup['store'], dup['cache']
                     store_size, cache_size = dup['store_size_mb'], dup['cache_size_mb']
-                    smaller, other = (store_path, cache_path) if store_size <= cache_size else (cache_path, store_path)
+                    smaller, other = sorted((store_path, cache_path), key=os.path.getsize)
                     print("    %s : store=%s MB / cache=%s MB" % (dup['name'], store_size, cache_size))
                     if dry_run:
                         print("    [dry-run] would open %s for review" % smaller)
@@ -372,8 +371,7 @@ def integrity(common, remove, remove_orphans, orphan_types, remove_duplicates, k
             print("Delete duplicate files from text (removing the smallest of each pair)")
             for dup in ret['text']["duplicates"]:
                 store_path, cache_path = dup['store'], dup['cache']
-                store_size, cache_size = dup['store_size_mb'], dup['cache_size_mb']
-                smallest = store_path if store_size <= cache_size else cache_path
+                smallest = min(store_path, cache_path, key=os.path.getsize)
                 _remove_file(smallest)
 
     if remove_bad:
@@ -425,7 +423,7 @@ def cat(common, cat):
     print(json.dumps(ret, indent=2))
 
 @cli.command()
-@click.argument('obj', default=None)
+@click.argument('obj', required=False)
 @click.pass_obj
 def dump(common, obj):
     """Dump data of a dict obj"""
@@ -519,15 +517,17 @@ def publish(common):
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
 
-    conffile = make_ini(Path(tempfile.TemporaryDirectory(delete=False).name))
-    sync = RemoteSync(conffile, section="remotesync")
-    datadir = Path(builddir)
-    srcdir = Path(sourcedir)
-    result = sync.sync_directory(datadir, '_build/')
-    print(result)
-    result = sync.sync_file(srcdir / 'Makefile')
-    print(result)
-    result = sync.sync_file(srcdir / 'conf.py')
-    print(result)
-    result = sync.sync_file(srcdir / ".." / ".." / 'private_conf.py')
-    print(result)
+    # le fichier contient les identifiants : il est effacé après la synchronisation
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conffile = make_ini(Path(tmpdir))
+        sync = RemoteSync(conffile, section="remotesync")
+        datadir = Path(builddir)
+        srcdir = Path(sourcedir)
+        result = sync.sync_directory(datadir, '_build/')
+        print(result)
+        result = sync.sync_file(srcdir / 'Makefile')
+        print(result)
+        result = sync.sync_file(srcdir / 'conf.py')
+        print(result)
+        result = sync.sync_file(srcdir / ".." / ".." / 'private_conf.py')
+        print(result)

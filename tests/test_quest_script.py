@@ -91,8 +91,6 @@ def test_dump_one(docdir):
     assert list(orgs) == ['orgs'] and len(orgs['orgs']) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="argument OBJ obligatoire malgré "
-    "default=None : impossible de tout exporter")
 def test_dump_all(docdir):
     everything = first_json(ok(script.dump, docdir))
     assert {'orgs', 'idents', 'sources'} <= set(everything)
@@ -339,29 +337,32 @@ def test_remove_bad(tree):
     assert (tree.path / 'analyse_store' / 'bon.json').exists()
 
 
-@pytest.mark.xfail(strict=True, reason="« import json » local : UnboundLocalError "
-    "quand le plugin text est désactivé")
 def test_without_text_plugin(tree):
     tree.config.osint_text_enabled = False
     tree.run()
 
 
-@pytest.mark.xfail(strict=True, reason="le cache est filtré avec la liste des "
-    "fichiers invalides du store : KeyError sur un petit fichier du cache")
 def test_bad_cache_file_of_a_source(tree):
     tree.add('a', url='http://example.com/a')
     tree.write('text_cache/a.json', '{}')
     tree.run()
 
 
-@pytest.mark.xfail(strict=True, reason="tailles comparées après arrondi à "
-    "0,001 Mo : le plus gros des deux textes peut être supprimé")
 def test_close_sizes_keep_the_biggest(tree):
     tree.add('a', url='http://example.com/a')
     tree.write('text_store/a.json', text(FRENCH * 3))
     tree.write('text_cache/a.json', text(FRENCH))
     tree.run('--remove-duplicates')
     assert (tree.path / 'text_store' / 'a.json').exists()
+    assert not (tree.path / 'text_cache' / 'a.json').exists()
+
+
+def test_close_pdf_sizes_review_the_smallest(tree):
+    tree.add('a', url='http://example.com/a')
+    tree.write('pdf_store/a.pdf', 'x' * 400)
+    tree.write('pdf_cache/a.pdf', 'x' * 100)
+    _, output = tree.run('--remove-duplicates', '--dry-run')
+    assert f"would open {tree.path / 'pdf_cache' / 'a.pdf'}" in output
 
 
 # -- publication --------------------------------------------------------------
@@ -369,11 +370,12 @@ def test_close_sizes_keep_the_biggest(tree):
 def test_publish(tmp_path, monkeypatch):
     (tmp_path / 'Makefile').write_text('SOURCEDIR = .\nBUILDDIR = build\n')
     (tmp_path / 'conf.py').write_text("sync_default = {'host': 'serveur'}\n")
-    synced, configs = [], []
+    synced, configs, paths = [], [], []
 
     class Sync:
         def __init__(self, conffile, section):
             configs.append((conffile.read_text(), section))
+            paths.append(conffile)
 
         def sync_directory(self, path, target):
             synced.append((path.name, target))
@@ -385,3 +387,4 @@ def test_publish(tmp_path, monkeypatch):
     ok(script.publish, tmp_path)
     assert synced == [('build', '_build/'), 'Makefile', 'conf.py', 'private_conf.py']
     assert configs == [('[remotesync]\nhost = serveur\n\n', 'remotesync')]
+    assert not paths[0].exists()                   # identifiants effacés
