@@ -36,6 +36,32 @@ commands:
             sudo apt-get update
             sudo apt-get install --no-install-recommends -y libmagic1
 
+  xapian:
+    description: Build the Xapian Python bindings (not provided by pip), with a cache.
+    steps:
+      - run:
+          name: Install the Xapian build dependencies
+          command: sudo apt-get install --no-install-recommends -y zlib1g-dev uuid-dev
+      # /tmp/python-version is written by the "install" command
+      - restore_cache:
+          keys:
+            - xapian-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-{{ checksum "Makefile.xapian" }}-{{ checksum ".circleci/install-xapian.sh" }}
+      - run:
+          name: Build Xapian and its bindings
+          command: |
+            .circleci/install-xapian.sh
+            echo 'export PYTHONPATH="$HOME/xapian/python${PYTHONPATH:+:$PYTHONPATH}"' >> "$BASH_ENV"
+      - save_cache:
+          key: xapian-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-{{ checksum "Makefile.xapian" }}-{{ checksum ".circleci/install-xapian.sh" }}
+          paths:
+            - ~/xapian
+      # Without this, the Xapian tests would be silently skipped
+      - run:
+          name: Check the modules needed by the Xapian tests
+          command: |
+            pip install rapidfuzz Unidecode numpy
+            python -c "import xapian, rapidfuzz, numpy; print(xapian.version_string())"
+
   install:
     description: Install the project with the given extras, with a cache of the pip downloads.
     parameters:
@@ -87,6 +113,7 @@ jobs:
     steps:
       - checkout
       - install
+      - xapian
       # --cov=sphinxcontrib.osint and --random-order come from pyproject.toml.
       - run:
           name: pytest (with coverage)

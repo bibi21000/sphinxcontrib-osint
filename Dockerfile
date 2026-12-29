@@ -23,9 +23,8 @@ COPY docker/Makefile /app/
 # uncomment), pip installs (merged into one resolver call to avoid reinstall churn),
 # xapian build, and gunicorn — fewer layers, smaller final image, faster build cache
 RUN pip install --no-cache-dir ".[app]" ".[xapian]" gunicorn redis
-RUN make xapian; \
-    rm -rf xapian/xapian_packages; \
-    rm -rf xapian/xapian_build; \
+RUN make xapian && \
+    rm -rf xapian_packages xapian_build && \
     mkdir -p /data
 
 # create a non-root user and hand over ownership of app + data dirs
