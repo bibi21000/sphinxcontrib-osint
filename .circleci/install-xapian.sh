@@ -26,7 +26,7 @@ done
 
 # Not $(nproc): in a CircleCI Docker executor it reports the CPUs of the host, not
 # those of the resource class, and too many g++ processes exhaust the memory.
-JOBS="${XAPIAN_JOBS:-2}"
+JOBS="${XAPIAN_JOBS:-4}"
 
 cd "$build/xapian-core-$XAPIAN_VERSION"
 ./configure --prefix="$XAPIAN_PREFIX"
