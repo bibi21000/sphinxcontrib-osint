@@ -815,6 +815,136 @@ def test_command_translate_without_text(command, monkeypatch, tmp_path):
     assert read(tmp_path)['title'] == 'AN ENGLISH TITLE WRITTEN FOR THIS TEST.'
 
 
+ENGLISH = ('The government said on Tuesday that the new law would be applied '
+    'to all companies working in the country. ') * 4
+FRENCH = ('Le gouvernement a déclaré mardi que la nouvelle loi serait appliquée '
+    'à toutes les entreprises qui travaillent dans le pays. ') * 4
+
+
+def write_json(tmp_path, folder, name, data):
+    (tmp_path / folder).mkdir(exist_ok=True)
+    path = tmp_path / folder / f'{name}.json'
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_command_check(command, monkeypatch, tmp_path):
+    calls = fake_translation(monkeypatch, lambda backend, phrase: FRENCH.strip())
+    good = write_json(tmp_path, 'text_cache', 'good', {'text': FRENCH})
+    bad = write_json(tmp_path, 'text_store', 'bad', {'text': ENGLISH, 'title': None})
+    before = good.read_text()
+
+    result = command('check', '--dry-run', osint_text_translate='fr')
+    assert result.exit_code == 0, result.output
+    assert '"to_translate": 1' in result.output and not calls
+    assert json.loads(bad.read_text())['text'] == ENGLISH
+
+    result = command('check', osint_text_translate='fr', osint_text_original=True)
+    assert result.exit_code == 0, result.output
+    assert '"updated": 1' in result.output and '"ok": 1' in result.output
+    data = json.loads(bad.read_text())
+    assert data['text'].strip() == FRENCH.strip()
+    assert data['text_orig'] == ENGLISH and data['language'] == 'en'
+    assert good.read_text() == before
+
+
+@pytest.mark.parametrize('markdown', [False, True])
+def test_command_check_error_keeps_json(command, monkeypatch, tmp_path, markdown):
+    def translator(backend, phrase):
+        if 'weather' in phrase:
+            raise ValueError('broken')
+        return FRENCH.strip()
+
+    fake_translation(monkeypatch, translator)
+    data = {'text': ENGLISH,
+        'excerpt': 'The weather will be very cold this week in the north of the country.'}
+    if markdown:
+        data['format'] = 'markdown'
+    path = write_json(tmp_path, 'text_cache', 's1', data)
+    before = path.read_text()
+    result = command('check', osint_text_translate='fr')
+    assert result.exit_code == 3, result.output
+    assert 'not modified' in result.output
+    assert path.read_text() == before
+
+
+def test_command_check_partial_translation(command, monkeypatch, tmp_path):
+    calls = fake_translation(monkeypatch, lambda backend, phrase: FRENCH.strip())
+    path = write_json(tmp_path, 'text_cache', 's1', {'text': FRENCH * 3 + ENGLISH * 3})
+    result = command('check', osint_text_translate='fr')
+    assert result.exit_code == 0, result.output
+    assert calls and 'government said' not in json.loads(path.read_text())['text']
+
+
+@pytest.mark.parametrize('markdown', [False, True])
+def test_command_check_youtube(command, monkeypatch, tmp_path, markdown):
+    fake_translation(monkeypatch, lambda backend, phrase: FRENCH.strip())
+    # subtitles : short lines without punctuation
+    captions = 'the government said on tuesday\nthat the new law would be\napplied to all companies\n' * 4
+    data = {'text': None, 'yt_title': ENGLISH[:100], 'yt_text': captions,
+        'yt_language': 'en'}
+    if markdown:
+        data['format'] = 'markdown'
+    path = write_json(tmp_path, 'text_cache', 's1', data)
+    result = command('check', osint_text_translate='fr', osint_text_original=True)
+    assert result.exit_code == 0, result.output
+    new = json.loads(path.read_text())
+    assert 'government' not in new['yt_title'] + new['yt_text']
+    assert new['yt_text_orig'] == captions and new['yt_title_orig'] == ENGLISH[:100]
+    assert new['text'] is None
+
+
+def test_command_check_links_and_language(command, monkeypatch, tmp_path):
+    calls = fake_translation(monkeypatch, lambda backend, phrase: 'Traduction en français.'
+        if 'half' in phrase else phrase)
+    tweet = (' In the first half of 2026, Cloudflare detected a surge in attacks across '
+        'its network. [https://t.co/pdLpMccZcR](https://t.co/pdLpMccZcR)\n')
+    links = ('Abonnez-vous à notre canal [WhatsApp](https://whatsapp.com/channel/'
+        '0029VaH5gKg6xCSG9nQQhQ1Z).')
+    path = write_json(tmp_path, 'text_cache', 's1',
+        {'text': FRENCH + '\n' + tweet + FRENCH + '\n' + links, 'language': 'fr'})
+    result = command('check', osint_text_translate='fr')
+    assert result.exit_code == 0, result.output
+    data = json.loads(path.read_text())
+    assert data['language'] == 'fr'
+    assert '[https://t.co/pdLpMccZcR](https://t.co/pdLpMccZcR)' in data['text']
+    assert links in data['text']
+    assert calls and not any('http' in str(call) for call in calls)
+
+
+def test_command_check_embedded_tweets(command, monkeypatch, tmp_path):
+    calls = fake_translation(monkeypatch, lambda backend, phrase: 'Traduction en français.')
+    intro = ('Comme le révèle OpenAI dans un rapport rédigé en partenariat avec les équipes '
+        'de Hugging Face, il s’agit d’un\n« incident de sécurité sans précédent ».\n')
+    outro = ('L’entreprise de Sam Altman a aussi décidé d’intégrer Hugging Face à son '
+        'programme d’accès de confiance. La plateforme, incontournable pour les chercheurs '
+        'en IA, fait désormais partie du cercle restreint de partenaires. Enfin, la start-up '
+        'a colmaté la faille initiale qui a permis aux IA de s’évader, et qui se trouvait '
+        'dans un logiciel tiers.\n')
+    english = [
+        'We’re partnering with',
+        'to investigate an unprecedented security incident.Cyber-capable OpenAI models '
+            'compromised Hugging Face production during a benchmark evaluation.',
+        'Sharing preliminary findings to help defenders understand emerging risks:…',
+        'we had a significant security incident during evaluation of our models. we are '
+            'sharing what we have learned so far. thanks to',
+        'for the partnership on this.',
+    ]
+    text = (intro + english[0] + '\n[@huggingface]' + english[1] + '\n' + english[2]
+        + '\n— OpenAI (@OpenAI)\n[July 21, 2026]\n' + intro + outro + english[3]
+        + '\n[@huggingface]' + english[4] + '[https://t.co/2o2VfR6PIa]— Sam Altman (@sama)\n'
+        + '[July 21, 2026]\n' + intro)
+    path = write_json(tmp_path, 'text_cache', 's1', {'text': text, 'language': 'fr'})
+    result = command('check', osint_text_translate='fr')
+    assert result.exit_code == 0, result.output
+    data = json.loads(path.read_text())
+    for part in english:
+        assert part not in data['text']
+    assert data['text'].count(intro) == 3 and outro in data['text']
+    assert '[https://t.co/2o2VfR6PIa]' in data['text']
+    assert data['language'] == 'fr' and calls
+
+
 class TooManyRequests(Exception):
     """Même nom de classe que l'exception de deep_translator"""
 

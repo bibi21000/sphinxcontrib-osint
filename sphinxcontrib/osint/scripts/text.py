@@ -184,3 +184,65 @@ def translate(common, sources):
     pbar.close()
     print()
     print(json.dumps(ret, indent=2))
+
+@cli.command()
+@click.option('--dry-run/--no-dry-run', default=False, help="Only report, don't translate nor write")
+@click.option('--sources', default=None, help="Only check these sources (separated by comma)")
+@click.option('--sleep-translate', default=1.0, type=float, help="Delay to sleep between translations")
+@click.pass_obj
+def check(common, dry_run, sources, sleep_translate):
+    """Check and fix translations of all json files in text_cache and text_store"""
+    from tqdm import tqdm
+
+    sourcedir, builddir = parser_makefile(common.docdir)
+    app = get_app(sourcedir=sourcedir, builddir=builddir)
+
+    if app.config.osint_text_enabled is False:
+        print('Plugin text is not enabled')
+        sys.exit(1)
+
+    if app.config.osint_text_translate is None:
+        print('osint_text_translate is not set')
+        sys.exit(2)
+
+    os.environ["ARGOS_PACKAGES_DIR"] = app.config.osint_text_argos_dir
+
+    wanted = None if sources is None else {f'{k.strip()}.json' for k in sources.split(',')}
+    files = []
+    for folder in (app.config.osint_text_cache, app.config.osint_text_store):
+        path = os.path.join(sourcedir, folder)
+        if not os.path.isdir(path):
+            continue
+        files += [os.path.join(path, f) for f in sorted(os.listdir(path))
+            if f.endswith('.json') and not f.endswith('.orig.json')
+            and (wanted is None or f in wanted)]
+
+    ret = {'ok': 0, 'to_translate' if dry_run else 'updated': 0, 'errors': 0}
+    messages = []
+    for jsonf in tqdm(files, desc="Files"):
+        try:
+            with open(jsonf, 'r', encoding='utf-8') as f:
+                result = json.load(f)
+            new, fields = Text.check_translation(app, result, jsonf,
+                dry_run=dry_run, sleep_translate=sleep_translate)
+            if not fields:
+                ret['ok'] += 1
+                continue
+            if not dry_run:
+                # Atomic write : an interruption doesn't truncate the file
+                tmpf = jsonf + '.tmp'
+                with open(tmpf, 'w', encoding='utf-8') as f:
+                    json.dump(new, f, indent=2)
+                os.replace(tmpf, jsonf)
+            ret['to_translate' if dry_run else 'updated'] += 1
+            messages.append(f"{'TO TRANSLATE' if dry_run else 'UPDATED'} {jsonf} : {', '.join(fields)}")
+        except Exception as exc:
+            ret['errors'] += 1
+            messages.append(f"ERROR (not modified) {jsonf} : {exc}")
+
+    print()
+    for message in messages:
+        print(message)
+    print(json.dumps(ret, indent=2))
+    if ret['errors']:
+        sys.exit(3)

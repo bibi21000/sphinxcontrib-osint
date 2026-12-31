@@ -24,14 +24,18 @@ for name in xapian-core xapian-bindings; do
     tar xf "$name-$XAPIAN_VERSION.tar.xz"
 done
 
+# Not $(nproc): in a CircleCI Docker executor it reports the CPUs of the host, not
+# those of the resource class, and too many g++ processes exhaust the memory.
+JOBS="${XAPIAN_JOBS:-2}"
+
 cd "$build/xapian-core-$XAPIAN_VERSION"
 ./configure --prefix="$XAPIAN_PREFIX"
-make -j"$(nproc)"
+make -j"$JOBS"
 make install
 
 cd "$build/xapian-bindings-$XAPIAN_VERSION"
 ./configure --prefix="$XAPIAN_PREFIX" --with-python3 --disable-documentation \
     XAPIAN_CONFIG="$XAPIAN_PREFIX/bin/xapian-config" \
     PYTHON3="$PYTHON_BIN" PYTHON3_LIB="$XAPIAN_PREFIX/python"
-make -j"$(nproc)"
+make -j"$JOBS"
 make install

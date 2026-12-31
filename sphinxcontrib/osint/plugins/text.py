@@ -91,10 +91,11 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         return [
             ('osint_text_enabled', False, 'html'),
             ('osint_text_store', 'text_store', ''),
+            ('osint_text_argos_dir', '.argos', ''),
             ('osint_text_cache', 'text_cache', ''),
             # str or list of backends tried in order. 'deep:google', 'deep:mymemory' use
             # deep_translator ; other names are passed to `translators` (bing, alibaba, ...)
-            ('osint_text_translator', ['gtx', 'deep:google', 'argos'], ''),
+            ('osint_text_translator', ['gtx', 'deep:google', 'bing', 'alibaba', 'argos'], ''),
             ('osint_text_translate', None, ''),
             ('osint_text_original', False, ''),
             ('osint_text_youtube_download', False, ''),
@@ -695,6 +696,201 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
                           f"{text[:20]} (len : {len(text)})")
             return False, text, dlang
 
+    # Verification of the translations (osint_text check)
+    _check_piece_size = 250
+    _check_min_line = 40
+    _check_chunk_size = 4000
+    # Never translated : markdown link syntax and urls
+    _check_protected = re.compile(
+        r'(\]\((?:[^()\s]|\([^()\s]*\))*\)'
+        r'|\[(?=[^\]\n]*\]\()'
+        r'|\[https?://[^\s\[\]]+\](?!\()'
+        r'|https?://[^\s\[\]()<>"]+)')
+    _check_min_letters = 12
+
+    @classmethod
+    def foreign_language(cls, text, dest, hint=None):
+        """The language of `text` if it is clearly not `dest`, else None.
+
+        langdetect is not reliable on short texts : in case of doubt the text
+        is considered as translated. `hint` is the original language of the
+        document, used to help with short texts.
+        """
+        def base(code):
+            return code.lower().split('-')[0]
+
+        text = cls._check_protected.sub(' ', text)
+        letters = sum(c.isalpha() for c in text)
+        if letters < cls._check_min_letters:
+            return None
+        cls._imp_langdetect.DetectorFactory.seed = 0
+        try:
+            probs = cls._imp_langdetect.detect_langs(text)
+        except cls._imp_langdetect.LangDetectException:
+            return None
+        if sum(p.prob for p in probs if base(p.lang) == base(dest)) >= 0.2:
+            return None
+        lang = None
+        if hint and base(hint) != base(dest):
+            lang = next((p.lang for p in probs if base(p.lang) == base(hint)), None)
+        if lang is None:
+            if probs[0].prob < (0.9 if letters < 60 else 0.5):
+                return None
+            lang = probs[0].lang
+        # langdetect returns zh-cn, the translators want zh-CN
+        code, _, region = lang.partition('-')
+        return f'{code}-{region.upper()}' if region else code
+
+    @classmethod
+    def check_translation(cls, env, result, url, dry_run=False, sleep_translate=1.25):
+        """Check that text, title, excerpt, yt_title and yt_text are in
+        osint_text_translate.
+
+        The parts in another language are translated. `result` is never
+        modified : a new dict is returned.
+
+        :returns: (new result, list of the fields not translated)
+        :raises RuntimeError: a translation failed : nothing must be saved
+        """
+        dest = env.config.osint_text_translate
+        new = dict(result)
+        fields = []
+        errors = []
+        hint = None
+        source_lang = None
+        foreign = total = 0
+
+        def translate_piece(piece, lang):
+            """Translate a text without link. Raise if it can't be done"""
+            core = piece.strip()
+            if not any(c.isalpha() for c in markdownlib.TOKEN.sub(' ', core)):
+                return piece
+            try:
+                ret = cls._translate_chunk(core, dest, lang,
+                    env.config.osint_text_translator, sleep_translate, url=url).strip()
+                plain = markdownlib.TOKEN.sub(' ', core)
+                letters = sum(c.isalpha() for c in plain)
+                if letters >= 60 and ret == core:
+                    raise RuntimeError('the translator returned the original text')
+                if letters >= 200 and cls.foreign_language(
+                        markdownlib.TOKEN.sub(' ', ret), dest) is not None:
+                    raise RuntimeError(f'the answer is still not in {dest}')
+            except Exception as exc:
+                errors.append(str(exc))
+                raise
+            lead = piece[:len(piece) - len(piece.lstrip())]
+            trail = piece[len(piece.rstrip()):]
+            return lead + ret + trail
+
+        def translate_run(run, lang):
+            """Translate the text around the links, which are kept as they are"""
+            parts = cls._check_protected.split(run)
+            # Odd indexes are the protected parts
+            return ''.join(part if i % 2 else translate_piece(part, lang)
+                for i, part in enumerate(parts))
+
+        def translate(value):
+            """Translate the parts of `value` which are not in `dest`.
+
+            The detection is done on small pieces (lines, then sentences) :
+            a long text partially translated looks like a translated one.
+            """
+            nonlocal source_lang, foreign, total
+            def letters(part):
+                return sum(c.isalpha() for c in cls._check_protected.sub(' ', part))
+
+            def detect(piece):
+                # Markdown placeholders are not text
+                return cls.foreign_language(
+                    markdownlib.TOKEN.sub(' ', piece), dest, hint=hint)
+
+            # A long line is checked alone. Only consecutive short lines
+            # (ie subtitles) are grouped : they can't be detected one by one
+            pieces, short = [], ''
+            for line in value.splitlines(keepends=True):
+                if letters(line) < cls._check_min_line:
+                    short += line
+                    # A finished sentence is not grouped with the next one
+                    ended = short.rstrip().endswith(('.', '!', '?', '…', '»'))
+                    if len(short) >= cls._check_piece_size or (ended and letters(short) >= 25):
+                        pieces.append(short)
+                        short = ''
+                    continue
+                if short:
+                    pieces.append(short)
+                    short = ''
+                parts = cls.split_text(line, size=cls._check_piece_size)
+                # The end of a line stays with its beginning
+                if len(parts) > 1 and letters(parts[-1]) < cls._check_min_line:
+                    parts[-2:] = [parts[-2] + parts[-1]]
+                pieces.extend(parts)
+            if short:
+                pieces.append(short)
+            langs = [detect(piece) for piece in pieces]
+            # A short start of a foreign sentence ("We're partnering with")
+            for i in range(len(pieces) - 2, -1, -1):
+                part = pieces[i].rstrip()
+                if (langs[i] is None and langs[i + 1] is not None
+                        and 0 < letters(part) < cls._check_min_line
+                        and part[-1] not in '.!?:…»'
+                        and cls.foreign_language(part, dest, hint=langs[i + 1]) is not None):
+                    langs[i] = langs[i + 1]
+            runs = []  # [language or None, text]
+            for piece, lang in zip(pieces, langs):
+                if runs and runs[-1][0] == lang and \
+                        len(runs[-1][1]) + len(piece) <= cls._check_chunk_size:
+                    runs[-1][1] += piece
+                else:
+                    runs.append([lang, piece])
+            ret = []
+            for lang, run in runs:
+                size = len(cls._check_protected.sub(' ', run))
+                total += size
+                if lang is not None:
+                    foreign += size
+                if lang is None:
+                    ret.append(run)
+                    continue
+                source_lang = lang
+                # dry run : only mark it as to be translated
+                ret.append(run + ' ' if dry_run else translate_run(run, lang))
+            return ''.join(ret)
+
+        def paragraphs(value):
+            # The markdown units are grouped : check them one by one
+            return '\n\n'.join(translate(part) for part in value.split('\n\n'))
+
+        # field, key of its original language
+        for which, lang_key in (('text', 'language'), ('title', 'language'),
+                ('excerpt', 'language'), ('yt_title', 'yt_language'),
+                ('yt_text', 'yt_language')):
+            value = result.get(which)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            source_lang = None
+            foreign = total = 0
+            hint = result.get(lang_key)
+            if which in ('text', 'yt_text') and result.get('format') == 'markdown':
+                txt, _, _ = markdownlib.translate_markdown(value, paragraphs,
+                    split=lambda v, size: cls.split_text(v, size=size))
+            else:
+                txt = translate(value)
+            if errors:
+                raise RuntimeError(f'{which} : {errors[0]}')
+            # translate_markdown reformats the text : keep it if nothing was foreign
+            if source_lang is None or txt == value:
+                continue
+            fields.append(which)
+            if dry_run:
+                continue
+            new[which] = txt
+            if env.config.osint_text_original is True:
+                new.setdefault(f'{which}_orig', value)
+            # A foreign quotation doesn't change the language of the document
+            if which in ('text', 'yt_text') and foreign > total / 2:
+                new[lang_key] = source_lang
+        return new, fields
+
     @classmethod
     def init(cls, env):
         """
@@ -980,6 +1176,8 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
     @classmethod
     def save_youtube(cls, env, osts, timeout=180):
         fname = osts.name
+        argos_data_dir = env.config.osint_text_argos_dir
+        os.environ["ARGOS_PACKAGES_DIR"] = argos_data_dir
         url = osts.youtube
         log.debug("osint_source %s to %s" % (url, fname))
         cachef = os.path.join(env.srcdir, cls.cache_file(env, fname.replace(f"{cls.category}.", "")))

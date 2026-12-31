@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Add MarkDown extraction
+- Add `check` command to the text script : verify and fix the translations of text_cache and text_store
 
 
 ### Changed
