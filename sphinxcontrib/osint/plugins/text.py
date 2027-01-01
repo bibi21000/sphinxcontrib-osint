@@ -910,7 +910,9 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         """
         """
         if env.config.osint_text_enabled and osint_source.url is not None:
-            cls.save(env, osint_source)
+            # posts of social networks are read with their api when possible
+            if not cls.save_social(env, osint_source):
+                cls.save(env, osint_source)
         elif env.config.osint_text_enabled and osint_source.local is not None:
             cls.save_local(env, osint_source)
         elif env.config.osint_text_enabled and osint_source.youtube is not None:
@@ -1172,6 +1174,36 @@ class Text(PluginSource, SeleniumInterface, PlaywrightInterface):
         except Exception:
             log.exception('Exception extracting text from %s to %s' %(url, cachef))
             cls._dump(cachef, {'text':None})
+
+    @classmethod
+    def save_social(cls, env, osts):
+        """Save a post of an enabled social plugin.
+
+        :returns: False if the url must be downloaded as a web page.
+        """
+        from . import socialapi
+        url = osts.url
+        platform = socialapi.match_post(url)
+        if platform is None or not getattr(env.config, f'osint_{platform}_enabled', False):
+            return False
+        name = osts.name.replace(f"{cls.category}.", "")
+        cachef = os.path.join(env.srcdir, cls.cache_file(env, name))
+        storef = os.path.join(env.srcdir, cls.store_file(env, name))
+        if os.path.isfile(cachef) or os.path.isfile(storef):
+            return True
+        try:
+            post = socialapi.client_from_config(platform, env.config).get_post(url)
+            result = dict.fromkeys(('title', 'fingerprint', 'id', 'license', 'comments',
+                'image', 'pagetype', 'filedate', 'excerpt', 'categories', 'tags'))
+            result.update({'author': post['author'], 'hostname': post['account'],
+                'date': post['created_at'], 'language': post.get('lang'), 'source': url,
+                'source-hostname': platform, 'text': post['text']})
+            cls.update_text(env, result, url)
+            cls._dump(cachef, result)
+        except Exception:
+            log.exception('Exception reading %s with the %s api' % (url, platform))
+            return False
+        return True
 
     @classmethod
     def save_youtube(cls, env, osts, timeout=180):

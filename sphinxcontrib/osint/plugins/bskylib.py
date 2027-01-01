@@ -78,7 +78,8 @@ class BSkyInterface(NltkInterface):
         """
         if did is None:
             return did
-        if did.startswith('did:plc:'):
+        # a handle (name.bsky.social) or another did method is kept as is
+        if did.startswith('did:') or '.' in did:
             return did
         if did.startswith('plc:'):
             return 'did:' + did
@@ -697,12 +698,16 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
         """ """
         return self._imp_translators.translate_text(text, translator=translator, to_language=dlang, from_language=slang)
 
+    def stories(self):
+        """The stories of the same network in the quest"""
+        return self.quest.bskystories
+
     def get_tree(self, pager=True):
         """ """
         def get_childs(tree, parent, pager=True):
-            for story in self.quest.bskystories:
-                if f"{OSIntBSkyStory.prefix}.{self.quest.bskystories[story].parent}" == parent:
-                    child_name = self.quest.bskystories[story].name
+            for story in self.stories():
+                if f"{self.prefix}.{self.stories()[story].parent}" == parent:
+                    child_name = self.stories()[story].name
                     child_tree = {'name': child_name, 'childs': []}
                     if pager is True:
                         child_tree['pager'] = tree['pager'] + 1
@@ -842,7 +847,7 @@ class OSIntBSkyStory(OSIntItem, BSkyInterface):
     def short_stats(self, tree=True):
         """ """
         def stats(story_tree):
-            path = self.quest.bskystories[story_tree['name']].short_file()
+            path = self.stories()[story_tree['name']].short_file()
             if os.path.isfile(path) is True:
                 with open(path, 'r') as f:
                      data = self._imp_json.load(f)
@@ -985,7 +990,7 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
         if 'text' in data['feeds'][key] and data['feeds'][key]['text'] is not None and \
           'ai_result' not in data['feeds'][key]:
             if len(data['feeds'][key]['text']) > cls.min_text_for_ai:
-                result = cls._ai_result(classifier(data['feeds'][key]['text']))
+                result = cls._ai_result(classifier(data['feeds'][key]['text'], truncation=True))
             else:
                 result = {
                     'label': 'Too short',
@@ -1229,6 +1234,17 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
         return counter.most_common(top_words)
 
     @classmethod
+    def tracked_profiles(cls, quest):
+        """The profiles of the same network declared in the quest"""
+        return quest.bskyprofiles
+
+    @classmethod
+    def account_of(cls, profile):
+        """The account of a declared profile : its :did:, else its name"""
+        return cls.normalize_did(getattr(profile, 'plugins_data', {}).get('did')
+            or profile.name.removeprefix(f'{cls.prefix}.'))
+
+    @classmethod
     def common_network(cls, quest, did=None, osint_bsky_store=None, osint_bsky_cache=None):
         """Find, among the other bsky accounts already tracked in the quest,
         which ones share followers/follows with this account.
@@ -1265,11 +1281,8 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
         my_follows = set(data.get('follows', {}).keys())
 
         results = []
-        for name, other in quest.bskyprofiles.items():
-            # un profil déclaré s'appelle bskyprofile.<nom> : son did est donné
-            # par :did:, à défaut par son nom
-            other_did = cls.normalize_did(getattr(other, 'plugins_data', {}).get('did')
-                or other.name.removeprefix(f'{cls.prefix}.'))
+        for name, other in cls.tracked_profiles(quest).items():
+            other_did = cls.account_of(other)
             if other_did == cls.normalize_did(did):
                 continue
             try:
@@ -1481,7 +1494,7 @@ class OSIntBSkyProfile(OSIntItem, BSkyInterface):
 
             if include_toxicity:
                 try:
-                    tox_result = toxicity_classifier(text, top_k=None)
+                    tox_result = toxicity_classifier(text, top_k=None, truncation=True)
                     tox_scores = {r['label']: r['score'] for r in tox_result}
                     post['toxicity'] = tox_scores
                     n_toxicity_scored += 1

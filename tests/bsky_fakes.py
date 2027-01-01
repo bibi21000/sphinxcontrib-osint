@@ -189,7 +189,7 @@ class Chunk:
         return [(word, 'NNP') for word in self.words]
 
 
-def classifier(text, top_k='unset'):
+def classifier(text, top_k='unset', **kwargs):
     """Comme ``transformers.pipeline`` : toujours une liste."""
     if 'crash' in text:
         raise RuntimeError('model')
